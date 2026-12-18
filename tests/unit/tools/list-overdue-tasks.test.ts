@@ -25,7 +25,7 @@
 
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { listOverdueTasksTool } from "../../../src/tools/list-overdue-tasks.js";
-import { KanboardApiError } from "../../../src/shared/errors.js";
+import { AuthError, KanboardApiError } from "../../../src/shared/errors.js";
 import type { KanboardHandler } from "../../../src/handler/kanboard.js";
 import type { Resolvers } from "../../../src/handler/resolvers.js";
 import type { Task } from "../../../src/shared/types.js";
@@ -353,5 +353,67 @@ describe("list_overdue_tasks — content text", () => {
     const parsed = JSON.parse(result.content[0].text) as { tasks: Task[] };
     expect(Array.isArray(parsed.tasks)).toBe(true);
     expect(parsed.tasks[0]?.id).toBe(7);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Rows of projects the caller cannot read (native review correction)
+// ---------------------------------------------------------------------------
+
+describe("list_overdue_tasks — overdue tasks the caller cannot enrich", () => {
+  const readable = { ...FAKE_OVERDUE_TASK, id: 7, project_id: 12 };
+  const foreign = { ...FAKE_OVERDUE_TASK, id: 70, project_id: 99, title: "Elsewhere" };
+
+  const depsWith = (readBatch: KanboardHandler["readBatch"], actingUserId?: number) => ({
+    handler: {
+      getOverdueTasks: vi.fn().mockResolvedValue([overdueRow(foreign), overdueRow(readable)]),
+      readBatch,
+    } as unknown as KanboardHandler,
+    resolvers: {} as unknown as Resolvers,
+    ...(actingUserId === undefined ? {} : { actingUserId }),
+  });
+
+  it("returns the readable tasks enriched and the others under unenriched when the search misses them", async () => {
+    const result = await listOverdueTasksTool.handler({ scope: "all" }, depsWith(fakeReadBatch([taskRow(readable)])));
+
+    expect(result.structuredContent.tasks.map((t) => t.id)).toEqual([7]);
+    expect(result.structuredContent.unenriched).toEqual([overdueRow(foreign)]);
+    expect(result.structuredContent.total).toBe(2);
+  });
+
+  it("does the same when Kanboard refuses the batch of that project with 403", async () => {
+    const inner = fakeReadBatch([taskRow(readable)]);
+    const readBatch = vi.fn<KanboardHandler["readBatch"]>((request) =>
+      (request.searches ?? []).some((s) => s.project_id === 99)
+        ? Promise.reject(new AuthError("searchTasks", "HTTP 403 Unauthorized/Forbidden", { code: 403 }))
+        : inner(request),
+    );
+
+    const result = await listOverdueTasksTool.handler({ scope: "all" }, depsWith(readBatch));
+
+    expect(result.structuredContent.tasks.map((t) => t.id)).toEqual([7]);
+    expect(result.structuredContent.unenriched?.map((r) => r.id)).toEqual([70]);
+  });
+
+  it("has no unenriched field when every task is enriched", async () => {
+    const result = await listOverdueTasksTool.handler(
+      { scope: "all" },
+      depsWith(fakeReadBatch([taskRow(readable), taskRow(foreign)])),
+    );
+
+    expect(result.structuredContent.tasks.map((t) => t.id)).toEqual([7, 70]);
+    expect(result.structuredContent).not.toHaveProperty("unenriched");
+  });
+
+  it("fails closed for a delegated request instead of returning rows unenriched", async () => {
+    await expect(
+      listOverdueTasksTool.handler({ scope: "all" }, depsWith(fakeReadBatch([taskRow(readable)]), 11)),
+    ).rejects.toThrow(/did not return task 70/);
+  });
+
+  it("does not swallow other Kanboard errors", async () => {
+    const readBatch = vi.fn<KanboardHandler["readBatch"]>().mockRejectedValue(new KanboardApiError("searchTasks", "boom"));
+
+    await expect(listOverdueTasksTool.handler({ scope: "all" }, depsWith(readBatch))).rejects.toThrow("boom");
   });
 });
