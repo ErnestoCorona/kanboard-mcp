@@ -22,7 +22,8 @@
 import { z } from "zod";
 import { resolveProjectContext } from "./kanboard-context.js";
 import { pageSize, paginate, paginationShape, TASK_LIST_DEFAULT_LIMIT } from "./pagination.js";
-import { byTaskId, enrichTaskRefs } from "./task-enrichment.js";
+import { byTaskId, enrichTaskRefs, TaskNotReturnedError } from "./task-enrichment.js";
+import { AuthError } from "../shared/errors.js";
 import type { KanboardHandler } from "../handler/kanboard.js";
 import type { Resolvers } from "../handler/resolvers.js";
 import type { OverdueTaskRow, TaskView } from "../shared/types.js";
@@ -72,6 +73,17 @@ export interface ToolDeps {
   localConfig?: boolean;
   /** `true` (HTTP): without `limit`, the first 25; unset (stdio): every task. */
   pageByDefault?: boolean;
+  /** Set for a delegated request: its handler fails closed, nothing is returned unenriched. */
+  actingUserId?: number;
+}
+
+/** Kanboard refused to enrich a task of the page, or did not return it. */
+function isEnrichmentGap(err: unknown): boolean {
+  return err instanceof TaskNotReturnedError || (AuthError.is(err) && err.code === 403);
+}
+
+function refsOf(rows: readonly OverdueTaskRow[]): { id: number; project_id: number; owner_id: number | null; creator_id: number | null }[] {
+  return rows.map((r) => ({ id: r.id, project_id: r.project_id, owner_id: r.owner_id, creator_id: r.creator_id }));
 }
 
 // ---------------------------------------------------------------------------
@@ -80,7 +92,14 @@ export interface ToolDeps {
 
 interface ListOverdueTasksResult {
   content: { type: "text"; text: string }[];
-  structuredContent: { tasks: TaskView[]; total: number; limit: number | null; offset: number };
+  structuredContent: {
+    tasks: TaskView[];
+    /** Overdue tasks of projects the caller cannot read in full: Kanboard's overdue row only. */
+    unenriched?: OverdueTaskRow[];
+    total: number;
+    limit: number | null;
+    offset: number;
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -98,7 +117,8 @@ export const listOverdueTasksTool = {
     'Returns { tasks, total, limit, offset }: tasks sorted by id, ' +
     `limit 1-100 (default ${String(TASK_LIST_DEFAULT_LIMIT)} over HTTP, all tasks over stdio), ` +
     "each with names next to the ids, tags and an absolute url; " +
-    'tasks is empty when nothing is overdue.',
+    'tasks is empty when nothing is overdue. Overdue tasks of projects the caller cannot read in full ' +
+    'are listed under unenriched with Kanboard\'s overdue fields only.',
   inputSchema: ListOverdueTasksInput,
   handler: async (raw: unknown, deps: ToolDeps): Promise<ListOverdueTasksResult> => {
     const input = ListOverdueTasksInput.parse(raw);
@@ -141,12 +161,37 @@ export const listOverdueTasksTool = {
       pageSize(input.limit, TASK_LIST_DEFAULT_LIMIT, deps.pageByDefault),
       input.offset,
     );
-    const { tasks } = await enrichTaskRefs(
-      deps.handler,
-      page.items.map((r) => ({ id: r.id, project_id: r.project_id, owner_id: r.owner_id, creator_id: r.creator_id })),
-    );
+    let tasks: TaskView[];
+    const unenriched: OverdueTaskRow[] = [];
+    try {
+      ({ tasks } = await enrichTaskRefs(deps.handler, refsOf(page.items)));
+    } catch (err) {
+      // Kanboard's overdue lists can name tasks of projects the caller cannot read (an
+      // administrator's scope "all", an assignment kept after leaving a project). Rather than
+      // failing the whole list, each project is enriched on its own and the rows of a project
+      // that cannot be are returned as Kanboard gave them. Delegated requests fail closed.
+      if (deps.actingUserId !== undefined || !isEnrichmentGap(err)) throw err;
+      tasks = [];
+      const byProject = new Map<number, OverdueTaskRow[]>();
+      for (const row of page.items) byProject.set(row.project_id, [...(byProject.get(row.project_id) ?? []), row]);
+      for (const rows of byProject.values()) {
+        try {
+          tasks.push(...(await enrichTaskRefs(deps.handler, refsOf(rows))).tasks);
+        } catch (projectErr) {
+          if (!isEnrichmentGap(projectErr)) throw projectErr;
+          unenriched.push(...rows);
+        }
+      }
+      tasks.sort(byTaskId);
+    }
 
-    const structuredContent = { tasks, total: page.total, limit: page.limit, offset: page.offset };
+    const structuredContent = {
+      tasks,
+      ...(unenriched.length > 0 ? { unenriched } : {}),
+      total: page.total,
+      limit: page.limit,
+      offset: page.offset,
+    };
 
     return {
       content: [{ type: "text", text: JSON.stringify(structuredContent, null, 2) }],

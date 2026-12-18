@@ -261,6 +261,19 @@ export async function enrichTaskRows(
  *
  * @throws {KanboardApiError} when the search does not return a task of the page.
  */
+/**
+ * The id search of the enrichment did not return a task of the page: it was
+ * deleted or moved meanwhile, or the caller cannot read its project.
+ */
+export class TaskNotReturnedError extends KanboardApiError {
+  public override readonly name: string = "TaskNotReturnedError";
+
+  public constructor(taskId: number, projectId: number) {
+    super("searchTasks", `searchTasks did not return task ${String(taskId)} of project ${String(projectId)}`);
+    Object.setPrototypeOf(this, new.target.prototype);
+  }
+}
+
 export async function enrichTaskRefs(
   handler: KanboardHandler,
   refs: readonly TaskRef[],
@@ -300,10 +313,7 @@ export async function enrichTaskRefs(
   const tasks = refs.map((ref) => {
     const row = rows.get(ref.id);
     if (row === undefined) {
-      throw new KanboardApiError(
-        "searchTasks",
-        `searchTasks did not return task ${String(ref.id)} of project ${String(ref.project_id)}`,
-      );
+      throw new TaskNotReturnedError(ref.id, ref.project_id);
     }
     return toView(row, ref.url ?? row.url, batch.taskTags.get(ref.id) ?? [], known, batch.projectUsers);
   });
