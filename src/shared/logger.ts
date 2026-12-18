@@ -95,7 +95,12 @@ export interface CreateLoggerOptions {
  * ```
  */
 export function createLogger(opts: CreateLoggerOptions = {}): Logger {
-  const level = opts.level ?? process.env["LOG_LEVEL"] ?? "info";
+  // A level passed in was validated by the caller (loadEnv). One read straight from the
+  // environment is not: this runs when modules load, before validation, and an empty or
+  // unknown value would make pino throw and end the process before it can say why.
+  const fromEnv = process.env["LOG_LEVEL"];
+  const level =
+    opts.level ?? (fromEnv !== undefined && fromEnv in pino.levels.values ? fromEnv : "info");
 
   const paths = opts.redactExtra !== undefined ? [...redactionPaths, ...opts.redactExtra] : redactionPaths;
 

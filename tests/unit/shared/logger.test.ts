@@ -356,3 +356,37 @@ describe("logger — redactExtra option", () => {
     expect(line!).not.toContain(TEST_TOKEN);
   });
 });
+
+// ---------------------------------------------------------------------------
+// LOG_LEVEL from the environment: a bad value must not end the process at import
+// ---------------------------------------------------------------------------
+
+describe("logger — LOG_LEVEL taken from the environment", () => {
+  const saved = process.env["LOG_LEVEL"];
+  const restore = (): void => {
+    if (saved === undefined) delete process.env["LOG_LEVEL"];
+    else process.env["LOG_LEVEL"] = saved;
+  };
+
+  it.each(["", "verbose", "INFO "])("falls back to info for %j instead of throwing", (value) => {
+    process.env["LOG_LEVEL"] = value;
+    try {
+      expect(createLogger().level).toBe("info");
+    } finally {
+      restore();
+    }
+  });
+
+  it.each(["debug", "warn", "silent"])("keeps the valid level %s", (value) => {
+    process.env["LOG_LEVEL"] = value;
+    try {
+      expect(createLogger().level).toBe(value);
+    } finally {
+      restore();
+    }
+  });
+
+  it("still throws for an invalid level passed explicitly (loadEnv validates those)", () => {
+    expect(() => createLogger({ level: "verbose" as unknown as "info" })).toThrow();
+  });
+});
