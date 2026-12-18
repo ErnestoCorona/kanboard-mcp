@@ -96,8 +96,9 @@ type BatchItem = { search: { project_id: number; query: string } } | { list: IdL
  * items, sent one after the other; the answers are merged into one result,
  * aligned with `request` as a single `readBatch` would be. A request within the
  * limit is sent unchanged, as ONE batch. Any failed batch fails the whole call.
+ * Also the batch of searches over all of a caller's projects (`./all-projects.ts`).
  */
-async function readBatchBounded(handler: KanboardHandler, request: ReadBatchRequest): Promise<ReadBatchResult> {
+export async function readBatchBounded(handler: KanboardHandler, request: ReadBatchRequest): Promise<ReadBatchResult> {
   const lists: IdList[] = ["taskTags", "projectUsers", "comments", "subtasks"];
   const items: BatchItem[] = [
     ...(request.searches ?? []).map((search) => ({ search })),

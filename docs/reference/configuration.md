@@ -56,11 +56,13 @@ Read only when the server runs with `--transport http` (or `KANBOARD_MCP_TRANSPO
 | `KANBOARD_MCP_HTTP_ALLOW_APP_MODE` | `false` | Exactly `true` or `false` | Accept requests as Kanboard's application API user `jsonrpc` (administrator rights). Refused with `403` by default. |
 | `KANBOARD_MCP_HTTP_MAX_IN_FLIGHT` | `32` | Integer from 1 to 256, written plainly (no sign, blank, unit or leading zero) | Requests to `/mcp` served at the same time; one more answers `503` with `Retry-After: 1`. |
 | `KANBOARD_MCP_HTTP_UPSTREAM_BUDGET_MB` | `24` | Integer from 8 to 4096, written plainly | MiB of Kanboard answers that the requests in flight may hold together; one answer may have a quarter of it (6 MiB with the default). |
+| `KANBOARD_MCP_ALL_PROJECTS_MAX` | `50` | Integer from 1 to 200, written plainly | Most projects one search over all of a caller's projects covers: `search_tasks` with `all_projects: true` and `list_my_tasks` without a project. A caller with more gets `VALIDATION_ERROR` naming this variable and both numbers, before any search (in delegated mode the projects counted are those the person shares with the service account). Over stdio the limit stays 20 and this variable is not read. Cost: [Tools reference, `list_my_tasks`](./tools.md#list_my_tasks). |
 | `KANBOARD_MCP_HTTP_DELEGATION` | `false` | Exactly `true` or `false` | Turn on [delegated mode](./delegated-mode.md) |
 | `KANBOARD_MCP_HTTP_DELEGATE_USERS` | none | Comma-separated Kanboard usernames, each written exactly as Kanboard does (blanks around a name are trimmed). Required when delegation is on. Never `jsonrpc`, also while delegation is off. While it is on, no two names, and no name and `jsonrpc`, may differ only in case, accents, trailing blanks or invisible format characters. | Service accounts that may send requests on behalf of a person |
 | `KANBOARD_MCP_HTTP_DELEGATION_CACHE_SECONDS` | `60` | Integer from 0 to 60; `0` turns the cache off | How long a person's projects are remembered in delegated mode |
 
 - What `KANBOARD_MCP_HTTP_MAX_IN_FLIGHT` and `KANBOARD_MCP_HTTP_UPSTREAM_BUDGET_MB` cost in memory: [Deploy the HTTP transport, Size the memory](../how-to/deploy-http-transport.md#size-the-memory).
+- `KANBOARD_MCP_ALL_PROJECTS_MAX` sends one `searchTasks` per project in one JSON-RPC batch, whose answer is one answer of Kanboard: it must fit the cap of one answer (a quarter of `KANBOARD_MCP_HTTP_UPSTREAM_BUDGET_MB`). Raising the limit does not raise that cap.
 - The full contract of the HTTP transport: [HTTP transport reference](./http-transport.md); of delegated mode: [Delegated mode reference](./delegated-mode.md).
 
 ### Validation timing

@@ -8,6 +8,7 @@
 import { describe, it, expect } from "vitest";
 import { ConfigError } from "../../../src/shared/errors.js";
 import {
+  DEFAULT_ALL_PROJECTS_MAX,
   DEFAULT_HTTP_HOST,
   DEFAULT_HTTP_MAX_IN_FLIGHT,
   DEFAULT_HTTP_PORT,
@@ -49,7 +50,9 @@ describe("loadHttpEnv", () => {
       KANBOARD_MCP_HTTP_DELEGATION_CACHE_SECONDS: 60,
       KANBOARD_MCP_HTTP_MAX_IN_FLIGHT: 32,
       KANBOARD_MCP_HTTP_UPSTREAM_BUDGET_MB: 24,
+      KANBOARD_MCP_ALL_PROJECTS_MAX: 50,
     });
+    expect(DEFAULT_ALL_PROJECTS_MAX).toBe(50);
     expect(DEFAULT_HTTP_MAX_IN_FLIGHT).toBe(32);
     expect(DEFAULT_HTTP_UPSTREAM_BUDGET_MB).toBe(24);
     expect(DEFAULT_HTTP_HOST).toBe("127.0.0.1");
@@ -126,8 +129,38 @@ describe("loadHttpEnv", () => {
         KANBOARD_TIMEOUT_MS: "",
         KANBOARD_MCP_HTTP_MAX_IN_FLIGHT: "",
         KANBOARD_MCP_HTTP_UPSTREAM_BUDGET_MB: "",
+        KANBOARD_MCP_ALL_PROJECTS_MAX: "",
       }),
     ).toEqual(loadHttpEnv(BASE));
+  });
+
+  it.each([
+    ["1", 1],
+    ["36", 36],
+    ["50", 50],
+    ["199", 199],
+    ["200", 200],
+  ])("reads KANBOARD_MCP_ALL_PROJECTS_MAX=%j as %d", (value, expected) => {
+    expect(loadHttpEnv({ ...BASE, KANBOARD_MCP_ALL_PROJECTS_MAX: value }).KANBOARD_MCP_ALL_PROJECTS_MAX).toBe(expected);
+  });
+
+  it.each(["0", "201", "1000", "100000000000000000000", "-1", "1.5", "abc", "50x", " ", " 50", "50 ", "+5", "1e2", "0x10", "true", "050", "00", "05"])(
+    "rejects KANBOARD_MCP_ALL_PROJECTS_MAX=%j and names the variable, its range and its default",
+    (value) => {
+      const err = configError(() => loadHttpEnv({ ...BASE, KANBOARD_MCP_ALL_PROJECTS_MAX: value }));
+      expect(err.message).toBe(
+        "Environment configuration is invalid:\n" +
+          "  • KANBOARD_MCP_ALL_PROJECTS_MAX: KANBOARD_MCP_ALL_PROJECTS_MAX must be an integer between 1 and 200 " +
+          "(most projects one search over all of a caller's projects covers; default 50)",
+      );
+    },
+  );
+
+  it("changes nothing else of the configuration when KANBOARD_MCP_ALL_PROJECTS_MAX is set", () => {
+    const { KANBOARD_MCP_ALL_PROJECTS_MAX: set, ...rest } = loadHttpEnv({ ...BASE, KANBOARD_MCP_ALL_PROJECTS_MAX: "36" });
+    const { KANBOARD_MCP_ALL_PROJECTS_MAX: unset, ...base } = loadHttpEnv(BASE);
+    expect([set, unset]).toEqual([36, 50]);
+    expect(rest).toEqual(base);
   });
 
   it.each([

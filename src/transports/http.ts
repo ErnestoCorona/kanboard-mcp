@@ -59,6 +59,9 @@
  *   server's, not the caller's. With `readOnly` only the read tools exist.
  * - Every list tool pages by default (`pageByDefault: true`): a call without
  *   `limit` returns 25 tasks / comments or 100 of anything else (spec S19).
+ * - A search over all of a caller's projects (`search_tasks` with
+ *   `all_projects`, `list_my_tasks` without a project) covers at most
+ *   `allProjectsMax` projects (`KANBOARD_MCP_ALL_PROJECTS_MAX`, default 50).
  * - No request header, no query string and no body is ever passed to the
  *   logger; the access line names the caller by username only, as claimed,
  *   and says whether Kanboard accepted the credentials (`user_verified`).
@@ -72,7 +75,13 @@ import { isIPv4, type Socket } from "node:net";
 import { randomUUID } from "node:crypto";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
-import { loadHttpEnv, MAX_DELEGATION_CACHE_SECONDS, type HttpEnvConfig } from "../config/http-env.js";
+import {
+  DEFAULT_ALL_PROJECTS_MAX,
+  loadHttpEnv,
+  MAX_ALL_PROJECTS_MAX,
+  MAX_DELEGATION_CACHE_SECONDS,
+  type HttpEnvConfig,
+} from "../config/http-env.js";
 import { delegatedAccess, type DelegationOptions } from "../delegation/index.js";
 import { createHandler, type AnswerLimit, type HandlerBundle } from "../handler/index.js";
 import { JSONRPC_USERNAME_APP_MODE, KANBOARD_MCP_VERSION } from "../shared/constants.js";
@@ -179,6 +188,12 @@ export interface HttpServerOptions {
    * remembered. Default: unset, delegation is off and its header is refused.
    */
   delegation?: DelegationOptions;
+  /**
+   * The most projects one search over all of a caller's projects covers
+   * (`search_tasks` with `all_projects`, `list_my_tasks` without a project):
+   * an integer from 1 to 200. Default: {@link DEFAULT_ALL_PROJECTS_MAX} (50).
+   */
+  allProjectsMax?: number;
   /** Overrides of {@link DEFAULT_HTTP_LIMITS}. */
   limits?: Partial<HttpLimits>;
 }
@@ -483,10 +498,33 @@ function takeSlot(load: ServerLoad, res: ServerResponse): () => void {
 
 /**
  * Tool dependencies over HTTP: never the server's `.kanboard.yaml` or project
- * cache, and a list called without `limit` returns its default page (S19).
+ * cache, a list called without `limit` returns its default page (S19), and a
+ * search over all of a caller's projects covers at most `allProjectsMax`.
  */
-function toolDeps(bundle: Pick<HandlerBundle, "handler" | "resolvers">, logger: Logger): ToolDeps {
-  return { handler: bundle.handler, resolvers: bundle.resolvers, logger, localConfig: false, pageByDefault: true };
+function toolDeps(
+  bundle: Pick<HandlerBundle, "handler" | "resolvers">,
+  logger: Logger,
+  allProjectsMax: number,
+): ToolDeps {
+  return {
+    handler: bundle.handler,
+    resolvers: bundle.resolvers,
+    logger,
+    localConfig: false,
+    pageByDefault: true,
+    allProjectsMax,
+  };
+}
+
+/** The project limit of the options: refused at start unless it is an integer from 1 to 200. */
+function allProjectsMaxOf(opts: HttpServerOptions): number {
+  const max = opts.allProjectsMax ?? DEFAULT_ALL_PROJECTS_MAX;
+  if (!(Number.isInteger(max) && max >= 1 && max <= MAX_ALL_PROJECTS_MAX)) {
+    throw new ConfigError(
+      `allProjectsMax (KANBOARD_MCP_ALL_PROJECTS_MAX) must be an integer between 1 and ${String(MAX_ALL_PROJECTS_MAX)}`,
+    );
+  }
+  return max;
 }
 
 /**
@@ -555,6 +593,7 @@ async function handleMcp(
   limits: HttpLimits,
   ctx: RequestContext,
   load: ServerLoad,
+  allProjectsMax: number,
 ): Promise<void> {
   const { log, identity } = ctx;
   if (req.method !== "POST") {
@@ -652,7 +691,7 @@ async function handleMcp(
 
   // Everything below belongs to this request alone.
   const bundle = bundleFor(opts, admitted.credentials, admitted.mode, log, ending.signal, answerLimit);
-  let deps = toolDeps(bundle, log);
+  let deps = toolDeps(bundle, log, allProjectsMax);
   let readOnly = opts.readOnly === true;
   if (admitted.onBehalfOf !== undefined) {
     // On behalf of a person: the tools never see the normal handler. They get the delegated one
@@ -668,7 +707,7 @@ async function handleMcp(
       logger: log,
       signal: ending.signal,
     });
-    deps = { ...toolDeps(delegated, log), actingUserId: delegated.actingUserId };
+    deps = { ...toolDeps(delegated, log, allProjectsMax), actingUserId: delegated.actingUserId };
     readOnly = true;
   }
   const mcp = buildMcpServer(deps, opts.version, { localFiles: false, readOnly });
@@ -698,6 +737,7 @@ async function handleRequest(
   ctx: RequestContext,
   load: ServerLoad,
   route: string,
+  allProjectsMax: number,
 ): Promise<void> {
   if (route === HEALTH_PATH) {
     if (req.method !== "GET") {
@@ -709,7 +749,7 @@ async function handleRequest(
   }
 
   if (route === MCP_PATH) {
-    await handleMcp(req, res, opts, limits, ctx, load);
+    await handleMcp(req, res, opts, limits, ctx, load, allProjectsMax);
     return;
   }
 
@@ -826,11 +866,12 @@ function limitFlushTime(res: ServerResponse, socket: Socket, ms: number): void {
  * answering. No Kanboard call is made for it.
  *
  * @param opts - Version, Kanboard URL, timeout, logger, allowed origins, app
- *   mode, read-only mode and limits.
+ *   mode, read-only mode, delegation, project limit and limits.
  * @returns A `node:http` server; call `listen` on it.
  * @throws {Error} when the tools cannot be registered.
  * @throws {RangeError} when `limits.maxUpstreamBytesInFlight` is not a whole
  *   number of bytes, zero or more.
+ * @throws {ConfigError} when `allProjectsMax` is not an integer from 1 to 200.
  * @throws {ConfigError} when `delegation` names no account, names `jsonrpc`
  *   (in any spelling that differs only in case, accents, invisible characters or trailing blanks),
  *   names an account with a blank before or after it, names two accounts that
@@ -850,6 +891,7 @@ function limitFlushTime(res: ServerResponse, socket: Socket, ms: number): void {
  */
 export function createHttpServer(opts: HttpServerOptions): Server {
   checkDelegation(opts.delegation);
+  const allProjectsMax = allProjectsMaxOf(opts);
   const limits: HttpLimits = { ...DEFAULT_HTTP_LIMITS, ...opts.limits };
   const load: ServerLoad = { inFlight: 0, upstream: new UpstreamBudget(limits.maxUpstreamBytesInFlight) };
   /** Connections whose pipelining has been reported already. */
@@ -858,7 +900,7 @@ export function createHttpServer(opts: HttpServerOptions): Server {
   // Startup check only: this bundle is never used for a request, and makes no call.
   const nobody = { username: "startup-check", apiToken: "startup-check" };
   const startupBundle = bundleFor(opts, nobody, "personal", opts.logger);
-  buildMcpServer(toolDeps(startupBundle, opts.logger), opts.version, {
+  buildMcpServer(toolDeps(startupBundle, opts.logger, allProjectsMax), opts.version, {
     localFiles: false,
     readOnly: opts.readOnly === true,
   });
@@ -929,7 +971,7 @@ export function createHttpServer(opts: HttpServerOptions): Server {
       limitRequestTime(req, res, limits.requestTimeoutMs);
       const ctx: RequestContext = { log, identity };
 
-      handleRequest(req, res, opts, limits, ctx, load, route).catch((err: unknown) => {
+      handleRequest(req, res, opts, limits, ctx, load, route, allProjectsMax).catch((err: unknown) => {
         log.error({ err }, "unhandled error while serving an http request");
         if (res.headersSent) res.destroy();
         else sendRpcError(res, 500, RPC_INTERNAL_ERROR, "Internal server error.");
@@ -1347,6 +1389,7 @@ export async function runHttp(env: NodeJS.ProcessEnv = process.env): Promise<voi
     allowedOrigins: config.KANBOARD_MCP_HTTP_ALLOWED_ORIGINS,
     allowAppMode: config.KANBOARD_MCP_HTTP_ALLOW_APP_MODE,
     readOnly: config.KANBOARD_MCP_READ_ONLY,
+    allProjectsMax: config.KANBOARD_MCP_ALL_PROJECTS_MAX,
     limits: {
       maxInFlightRequests: config.KANBOARD_MCP_HTTP_MAX_IN_FLIGHT,
       maxUpstreamBytesInFlight: config.KANBOARD_MCP_HTTP_UPSTREAM_BUDGET_MB * 1024 * 1024,
@@ -1389,6 +1432,7 @@ export async function runHttp(env: NodeJS.ProcessEnv = process.env): Promise<voi
       delegation: config.KANBOARD_MCP_HTTP_DELEGATION,
       max_in_flight: config.KANBOARD_MCP_HTTP_MAX_IN_FLIGHT,
       upstream_budget_mb: config.KANBOARD_MCP_HTTP_UPSTREAM_BUDGET_MB,
+      all_projects_max: config.KANBOARD_MCP_ALL_PROJECTS_MAX,
     },
     "kanboard-mcp listening (http transport)",
   );

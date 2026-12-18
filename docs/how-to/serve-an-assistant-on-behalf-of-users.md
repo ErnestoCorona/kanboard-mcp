@@ -92,7 +92,7 @@ const transport = new StreamableHTTPClientTransport(new URL("https://mcp.example
 
 What the person can ask:
 
-- "My tasks": `list_my_tasks` with a project, or `search_tasks` with `assigned_to_me: true`. Both use the id from the header.
+- "My tasks": `list_my_tasks` without a project (0.4.1) lists the person's open tasks in every project the person shares with the service account, in one call (at most `KANBOARD_MCP_ALL_PROJECTS_MAX` projects, default 50). With a project it lists that project only; `search_tasks` with `assigned_to_me: true` narrows any search. All of them use the id from the header.
 - `me` in a search query is refused with `VALIDATION_ERROR: "me" is not available in a delegated search; use assigned_to_me: true or assignee:<username>.` Kanboard would read `me` as the service account.
 - Every read tool works as described in the [Tools reference](../reference/tools.md#delegated-mode); write tools do not exist for these requests.
 

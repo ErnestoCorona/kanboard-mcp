@@ -52,7 +52,7 @@ In app mode, `KANBOARD_USERNAME` is **silently ignored**. We chose silence (rath
 
 ### `list_my_tasks` semantics
 
-In personal mode, `list_my_tasks` returns tasks assigned to the named user.
+In personal mode, `list_my_tasks` returns tasks assigned to the named user. Over HTTP it can do so in every project of that user at once (no project given): it then asks Kanboard who the user is (`getMe`) and searches by that id.
 
 In app mode, `list_my_tasks` returns nothing meaningful: there is no user behind `me`, and the `jsonrpc` user is never assigned tasks. The tool is technically callable but practically useless in app mode; use `list_tasks` or `search_tasks` instead.
 
@@ -101,7 +101,7 @@ Because CI typically runs in app mode, where the username is `jsonrpc` (set inte
 
 ### "Why does the server call `getMe()` at startup? Isn't that an extra HTTP call?"
 
-It is: one call per server process over stdio, made in the background so that the start never waits for Kanboard. It fills the identity that `create_comment` and `assigned_to_me` need, so they do not each ask again. A failure does not stop the server; it shows up in those tools. (`list_my_tasks` does not use it: it asks Kanboard for `assignee:me`.) Over HTTP nothing is asked in advance: the first tool of a request that needs the identity asks, once per request.
+It is: one call per server process over stdio, made in the background so that the start never waits for Kanboard. It fills the identity that `create_comment` and `assigned_to_me` need, so they do not each ask again. A failure does not stop the server; it shows up in those tools. (`list_my_tasks` in one project does not use it: it asks Kanboard for `assignee:me`. Over HTTP without a project it asks `getMe` itself, once per request.) Over HTTP nothing is asked in advance: the first tool of a request that needs the identity asks, once per request.
 
 ## Security implications
 

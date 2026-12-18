@@ -470,9 +470,10 @@ export function createDelegatedHandler(opts: DelegatedHandlerOptions): KanboardH
       // Where each task is, by an answer obtained after its data was read. Search rows are in a
       // visible project: their search was, and every row carries the project of its search.
       const placed = new Set<number>();
-      for (const rows of batch.searches) {
+      // A failed search has no entry, but a hole in `batch.searches`: `forEach` skips it, `for...of` would not.
+      batch.searches.forEach((rows) => {
         for (const row of rows) placed.add(row.id);
-      }
+      });
       for (const [taskId, task] of batch.tasks ?? []) {
         if (task.id === taskId && visible.has(task.project_id)) placed.add(taskId);
       }

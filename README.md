@@ -190,6 +190,7 @@ KANBOARD_URL=https://your-kanboard.example.com npx -y @ernestocorona/kanboard-mc
 | `KANBOARD_MCP_HTTP_ALLOW_APP_MODE` | `false` |
 | `KANBOARD_MCP_HTTP_MAX_IN_FLIGHT` | `32` (1–256) |
 | `KANBOARD_MCP_HTTP_UPSTREAM_BUDGET_MB` | `24` (8–4096) |
+| `KANBOARD_MCP_ALL_PROJECTS_MAX` | `50` (1–200): projects searched by `list_my_tasks` without a project and `search_tasks` with `all_projects` |
 | `KANBOARD_MCP_HTTP_DELEGATION` / `KANBOARD_MCP_HTTP_DELEGATE_USERS` / `KANBOARD_MCP_HTTP_DELEGATION_CACHE_SECONDS` | `false` / none / `60` (0–60) |
 | `KANBOARD_MCP_READ_ONLY`, `KANBOARD_TIMEOUT_MS`, `LOG_LEVEL` | `false`, `15000`, `info` |
 
@@ -302,7 +303,7 @@ You can still override per call by passing `project_id` explicitly. The file is 
 | `close_task` | Archive a task off the active board — reversible, not a delete | *"Close task #1234"* |
 | `reopen_task` | Restore a closed task to the active board | *"Reopen task #1234"* |
 | `move_task_position` | Reposition a task within or across columns | *"Move task #1234 to the top of Done"* |
-| `list_my_tasks` | List open tasks assigned to you in a project | *"What's on my plate?"* |
+| `list_my_tasks` | List open tasks assigned to you in a project, or over HTTP in all your projects at once | *"What's on my plate?"* |
 | `list_overdue_tasks` | List all tasks past their due date | *"Show me what's overdue"* |
 
 ### Batch Operations (1 tool)

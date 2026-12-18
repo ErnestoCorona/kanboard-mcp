@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`list_my_tasks` without a project over HTTP** (personal token and delegated mode) — the open tasks assigned to the caller in every project the caller may see, in one call: the caller's active projects, in delegated mode the projects the person shares with the service account. One `searchTasks(<project>, "status:open assignee:<user id>")` per project, all in one JSON-RPC batch; the user id comes from `getMe` (asked at the same time as the projects) or, in delegated mode, from the header, and Kanboard's `me` is never sent. Every row must be assigned to that id and carry the project of its search, and every search must succeed, or the call fails without any task. The result is the one of 0.4.0, `{ tasks, total, limit, offset }`, with the tasks of all projects sorted by id, `total` over all of them and the first 25 without `limit`. Cost for 36 projects (measured against the fake Kanboard of the tests): 3 round trips with a personal token (63 JSON-RPC calls), in delegated mode 3 with the person's projects cached (88 calls) and 5 on a cache miss (126 calls); in memory, one call whose batch of searches is a 5.5 MiB answer peaked at about 62 MiB of heap above idle before collection and held 1.3 MiB once answered. With a project the tool behaves as before; over stdio a call without a project still takes the project of `.kanboard.yaml`.
+- **`KANBOARD_MCP_ALL_PROJECTS_MAX`** (HTTP only; 1 to 200, default 50, written plainly) — the most projects one search over all of a caller's projects covers: `list_my_tasks` without a project and `search_tasks` with `all_projects: true`, which had a fixed limit of 20. A caller with more gets `VALIDATION_ERROR` naming the variable and both numbers (`… searches at most 50 projects (KANBOARD_MCP_ALL_PROJECTS_MAX); you are a member of 51. Pass project_id or project_identifier instead.`) before any search; in delegated mode the projects counted are the person's visible ones. All the searches of one call are one answer of Kanboard and must fit the cap of one answer (6 MiB with the default budget). The listening line names it (`all_projects_max`); `createHttpServer` takes it as `allProjectsMax`. Over stdio the limit stays 20.
+
+### Fixed
+
+- **Delegated mode: a failed search inside a batch of searches answered `INTERNAL_ERROR`.** When one search of `search_tasks` with `all_projects` (and now `list_my_tasks` without a project) failed and a later one succeeded, the delegated handler stumbled over the missing answer (`TypeError: rows is not iterable`) instead of reporting Kanboard's error. No task was returned either way; the call now fails with the error of the search, `UPSTREAM_ERROR [searchTasks]: …`, as with a personal token.
+
 ## [0.4.0] — 2026-12-18
 
 ### Added
