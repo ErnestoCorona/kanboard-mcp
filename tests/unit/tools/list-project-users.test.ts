@@ -69,7 +69,13 @@ describe("list_project_users", () => {
   it("returns members from handler when project_id is explicit", async () => {
     built.getProjectUsersMock.mockResolvedValue(FAKE_MEMBERS);
     const result = await listProjectUsersTool.handler({ project_id: 12 }, built.deps);
-    expect(result.structuredContent).toEqual({ users: FAKE_MEMBERS });
+    // Previous key holds; v0.4.0 adds the paging fields (S19); stdio deps: limit null (S26, L11).
+    expect(result.structuredContent).toEqual({
+      users: FAKE_MEMBERS,
+      total: FAKE_MEMBERS.length,
+      limit: null,
+      offset: 0,
+    });
     expect(result.content[0]?.type).toBe("text");
     expect(built.getProjectUsersMock).toHaveBeenCalledWith(12);
   });
@@ -84,7 +90,7 @@ describe("list_project_users", () => {
   it("returns empty array when project has no members", async () => {
     built.getProjectUsersMock.mockResolvedValue([]);
     const result = await listProjectUsersTool.handler({ project_id: 12 }, built.deps);
-    expect(result.structuredContent).toEqual({ users: [] });
+    expect(result.structuredContent).toEqual({ users: [], total: 0, limit: null, offset: 0 });
   });
 
   it("forwards project_identifier to resolveProjectContext", async () => {

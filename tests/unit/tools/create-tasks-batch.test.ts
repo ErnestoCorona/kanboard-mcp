@@ -89,13 +89,12 @@ function buildMockDeps(overrides?: {
       is_active: true,
       is_public: false,
       is_private: false,
-      token: "",
       owner_id: null,
       default_swimlane: "Default swimlane",
       show_default_swimlane: true,
       start_date: null,
       end_date: null,
-      url: "",
+      url: { board: "", list: "" },
     }),
     // For resolveProjectContext with explicit project_id, getProjectByIdentifier is not needed.
     // But we add it in case identifier resolution is triggered in some tests.

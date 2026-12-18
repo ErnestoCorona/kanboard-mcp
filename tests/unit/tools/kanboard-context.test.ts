@@ -23,6 +23,11 @@
  * - Cache hit: same cwd + same source → only one getProjectById call (FR-30: validate once per process)
  * - _clearProjectContextCache forces re-resolution and re-validation
  * - Walk-up: yaml found 2 levels above cwd
+ * - localConfig: true behaves exactly like the default (cache hit, yaml defaults)
+ * - localConfig: false (S12): no .kanboard.yaml read even when one exists (valid or
+ *   broken), yamlPath null + defaults {}, no cache read or write, fresh validation per
+ *   call, missing project → ConfigError naming project_id / project_identifier without
+ *   any cwd or walk-up path, unknown project → ConfigError without a yaml hint
  */
 
 import { describe, it, expect, vi, afterEach, type Mock } from "vitest";
@@ -35,7 +40,7 @@ import {
   _clearProjectContextCache,
 } from "../../../src/tools/kanboard-context.js";
 import { _clearKanboardYamlCache } from "../../../src/config/kanboard-yaml.js";
-import { ConfigError, NotFoundError } from "../../../src/shared/errors.js";
+import { ConfigError, NotFoundError, ProjectUnavailableError, toToolErrorResult } from "../../../src/shared/errors.js";
 import type { KanboardHandler } from "../../../src/handler/kanboard.js";
 import type { Project } from "../../../src/shared/types.js";
 
@@ -51,13 +56,12 @@ const FAKE_PROJECT: Project = {
   is_active: true,
   is_public: false,
   is_private: false,
-  token: "",
   owner_id: null,
   default_swimlane: "Default",
   show_default_swimlane: true,
   start_date: null,
   end_date: null,
-  url: "https://example.com/project/42",
+  url: { board: "https://example.com/project/42", list: "https://example.com/project/42/list" },
 };
 
 // ---------------------------------------------------------------------------
@@ -530,6 +534,241 @@ describe("_clearProjectContextCache", () => {
 
     expect(first).not.toBe(second);
     expect(first.projectId).toBe(second.projectId);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 10b. localConfig: true — the stdio default, unchanged
+// ---------------------------------------------------------------------------
+
+describe("resolveProjectContext — localConfig: true keeps the default behaviour", () => {
+  it("caches the explicit project_id and merges yaml defaults, as with the option omitted", async () => {
+    const cwd = tmpDir();
+    const yamlPath = writeYaml(cwd, ["project_id: 5", "default_column_id: 3"].join("\n"));
+    const { handler, getProjectByIdMock } = buildMockHandler();
+
+    const first = await resolveProjectContext(handler, { explicitProjectId: 7, cwd, localConfig: true });
+    const second = await resolveProjectContext(handler, { explicitProjectId: 7, cwd, localConfig: true });
+
+    expect(first).toBe(second);
+    expect(first).toEqual({ projectId: 7, yamlPath, defaults: { columnId: 3 } });
+    expect(getProjectByIdMock).toHaveBeenCalledOnce();
+  });
+
+  it("still resolves the project from .kanboard.yaml when no explicit project is given", async () => {
+    const cwd = tmpDir();
+    const yamlPath = writeYaml(cwd, ["project_id: 5", "default_swimlane_id: 2"].join("\n"));
+    const { handler } = buildMockHandler();
+
+    const result = await resolveProjectContext(handler, { cwd, localConfig: true });
+
+    expect(result).toEqual({ projectId: 5, yamlPath, defaults: { swimlaneId: 2 } });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 10c. localConfig: false — no .kanboard.yaml, no module cache (S12)
+// ---------------------------------------------------------------------------
+
+describe("resolveProjectContext — localConfig: false (S12)", () => {
+  it("ignores a .kanboard.yaml in cwd for an explicit project_id: yamlPath null, no defaults", async () => {
+    const cwd = tmpDir();
+    writeYaml(
+      cwd,
+      ["project_id: 5", "default_swimlane_id: 2", "default_column_id: 3"].join("\n"),
+    );
+    const { handler, getProjectByIdMock } = buildMockHandler();
+
+    const result = await resolveProjectContext(handler, { explicitProjectId: 7, cwd, localConfig: false });
+
+    expect(result).toEqual({ projectId: 7, yamlPath: null, defaults: {} });
+    expect(getProjectByIdMock).toHaveBeenCalledWith(7);
+  });
+
+  it("ignores a .kanboard.yaml in cwd for an explicit project_identifier", async () => {
+    const cwd = tmpDir();
+    writeYaml(cwd, ["project_id: 5", "default_owner_id: 4"].join("\n"));
+    const { handler, getProjectByIdentifierMock } = buildMockHandler({
+      getProjectByIdentifierResult: { ...FAKE_PROJECT, id: 55 },
+    });
+
+    const result = await resolveProjectContext(handler, {
+      explicitProjectIdentifier: "MYPROJ",
+      cwd,
+      localConfig: false,
+    });
+
+    expect(result).toEqual({ projectId: 55, yamlPath: null, defaults: {} });
+    expect(getProjectByIdentifierMock).toHaveBeenCalledWith("MYPROJ");
+  });
+
+  it("never reads .kanboard.yaml: a broken one in cwd does not fail the call", async () => {
+    const cwd = tmpDir();
+    writeYaml(cwd, "project_id: [this is: not valid");
+    const { handler } = buildMockHandler();
+
+    // Control: the default path does read it and fails.
+    await expect(resolveProjectContext(handler, { explicitProjectId: 7, cwd })).rejects.toBeInstanceOf(
+      ConfigError,
+    );
+
+    await expect(
+      resolveProjectContext(handler, { explicitProjectId: 8, cwd, localConfig: false }),
+    ).resolves.toEqual({ projectId: 8, yamlPath: null, defaults: {} });
+  });
+
+  it("validates the project again on every call (no cache reuse across two calls)", async () => {
+    const cwd = tmpDir();
+    const { handler, getProjectByIdMock } = buildMockHandler();
+
+    const first = await resolveProjectContext(handler, { explicitProjectId: 7, cwd, localConfig: false });
+    const second = await resolveProjectContext(handler, { explicitProjectId: 7, cwd, localConfig: false });
+
+    expect(first).not.toBe(second);
+    expect(getProjectByIdMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("resolves the identifier again on every call (no cache reuse across two calls)", async () => {
+    const cwd = tmpDir();
+    const { handler, getProjectByIdentifierMock } = buildMockHandler();
+
+    await resolveProjectContext(handler, { explicitProjectIdentifier: "P", cwd, localConfig: false });
+    await resolveProjectContext(handler, { explicitProjectIdentifier: "P", cwd, localConfig: false });
+
+    expect(getProjectByIdentifierMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("two callers with different handlers (credentials) each validate through their own handler", async () => {
+    const cwd = tmpDir();
+    const alice = buildMockHandler();
+    const bob = buildMockHandler({ getProjectByIdResult: "throw" });
+
+    await expect(
+      resolveProjectContext(alice.handler, { explicitProjectId: 7, cwd, localConfig: false }),
+    ).resolves.toEqual({ projectId: 7, yamlPath: null, defaults: {} });
+    await expect(
+      resolveProjectContext(bob.handler, { explicitProjectId: 7, cwd, localConfig: false }),
+    ).rejects.toBeInstanceOf(ConfigError);
+
+    expect(alice.getProjectByIdMock).toHaveBeenCalledOnce();
+    expect(bob.getProjectByIdMock).toHaveBeenCalledOnce();
+  });
+
+  it("does not read the process-wide cache filled by a default (stdio) call", async () => {
+    const cwd = tmpDir();
+    const { handler, getProjectByIdMock } = buildMockHandler();
+
+    await resolveProjectContext(handler, { explicitProjectId: 7, cwd });
+    await resolveProjectContext(handler, { explicitProjectId: 7, cwd, localConfig: false });
+
+    expect(getProjectByIdMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not write the process-wide cache used by default (stdio) calls", async () => {
+    const cwd = tmpDir();
+    const { handler, getProjectByIdMock } = buildMockHandler();
+
+    await resolveProjectContext(handler, { explicitProjectId: 7, cwd, localConfig: false });
+    await resolveProjectContext(handler, { explicitProjectId: 7, cwd });
+    await resolveProjectContext(handler, { explicitProjectId: 7, cwd });
+
+    // 1 (localConfig: false) + 1 (first default call fills the cache) — the third is a cache hit.
+    expect(getProjectByIdMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("throws a ConfigError naming project_id / project_identifier when neither is given, even with a .kanboard.yaml in cwd", async () => {
+    const cwd = tmpDir();
+    writeYaml(cwd, "project_id: 5");
+    const { handler, getProjectByIdMock, getProjectByIdentifierMock } = buildMockHandler();
+
+    const error = await resolveProjectContext(handler, { cwd, localConfig: false }).catch(
+      (err: unknown) => err,
+    );
+
+    expect(error).toBeInstanceOf(ConfigError);
+    expect((error as ConfigError).message).toBe(
+      "Cannot resolve project context: project_id or project_identifier is required.",
+    );
+    expect((error as ConfigError).message).not.toContain(cwd);
+    expect((error as ConfigError).message).not.toMatch(/walk-up|\.kanboard\.yaml/);
+    expect(getProjectByIdMock).not.toHaveBeenCalled();
+    expect(getProjectByIdentifierMock).not.toHaveBeenCalled();
+  });
+
+  it("throws a ConfigError without a .kanboard.yaml hint when the explicit project_id does not exist", async () => {
+    const cwd = tmpDir();
+    const { handler } = buildMockHandler({ getProjectByIdResult: "throw" });
+
+    const error = await resolveProjectContext(handler, {
+      explicitProjectId: 9999,
+      cwd,
+      localConfig: false,
+    }).catch((err: unknown) => err);
+
+    expect(error).toBeInstanceOf(ConfigError);
+    expect((error as ConfigError).message).toBe(
+      "Project ID 9999 (passed as project_id argument) does not exist on the Kanboard server. " +
+        "Check the project_id.",
+    );
+  });
+
+  it("throws a ConfigError when the explicit project_identifier does not exist", async () => {
+    const cwd = tmpDir();
+    const { handler } = buildMockHandler({ getProjectByIdentifierResult: "throw" });
+
+    const error = await resolveProjectContext(handler, {
+      explicitProjectIdentifier: "BADPROJ",
+      cwd,
+      localConfig: false,
+    }).catch((err: unknown) => err);
+
+    expect(error).toBeInstanceOf(ConfigError);
+    expect((error as ConfigError).message).toBe(
+      'Project identifier "BADPROJ" (passed as project_identifier argument) ' +
+        "does not exist on the Kanboard server. Check your project_identifier arg.",
+    );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 10b. Kanboard's `false` for an identifier: not found or not accessible
+// ---------------------------------------------------------------------------
+
+describe("resolveProjectContext — an identifier Kanboard answers false for", () => {
+  const NOT_FOUND = "NOT_FOUND [getProjectByIdentifier]: Project not found or not accessible.";
+
+  function unavailableHandler(): { handler: KanboardHandler; error: ProjectUnavailableError; lookups: Mock } {
+    const error = new ProjectUnavailableError("getProjectByIdentifier");
+    const lookups = vi.fn<KanboardHandler["getProjectByIdentifier"]>().mockRejectedValue(error);
+    return { handler: { getProjectByIdentifier: lookups } as unknown as KanboardHandler, error, lookups };
+  }
+
+  it.each([
+    ["an explicit project_identifier (stdio)", {}],
+    ["an explicit project_identifier over HTTP (localConfig: false)", { localConfig: false }],
+  ])("%s: the handler's NOT_FOUND is passed on as it is, not rewritten to 'does not exist'", async (_name, extra) => {
+    const { handler, error, lookups } = unavailableHandler();
+
+    const caught = await resolveProjectContext(handler, {
+      explicitProjectIdentifier: "NOPE",
+      cwd: tmpDir(),
+      ...extra,
+    }).catch((err: unknown) => err);
+
+    expect(caught).toBe(error);
+    expect(toToolErrorResult(caught).content[0]?.text).toBe(NOT_FOUND);
+    expect(lookups).toHaveBeenCalledExactlyOnceWith("NOPE");
+  });
+
+  it("an identifier from .kanboard.yaml: the same", async () => {
+    const cwd = tmpDir();
+    writeYaml(cwd, "project_identifier: NOPE");
+    const { handler, error } = unavailableHandler();
+
+    const caught = await resolveProjectContext(handler, { cwd }).catch((err: unknown) => err);
+
+    expect(caught).toBe(error);
+    expect(toToolErrorResult(caught).content[0]?.text).toBe(NOT_FOUND);
   });
 });
 

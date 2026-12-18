@@ -29,6 +29,7 @@ import { KanboardApiError } from "../../../src/shared/errors.js";
 import type { KanboardHandler } from "../../../src/handler/kanboard.js";
 import type { Resolvers } from "../../../src/handler/resolvers.js";
 import type { Task } from "../../../src/shared/types.js";
+import { fakeReadBatch, overdueRow, taskRow } from "./fake-read-batch.js";
 
 // ---------------------------------------------------------------------------
 // Mock resolveProjectContext
@@ -99,7 +100,7 @@ function buildDeps(overrides?: {
       new KanboardApiError("getMyOverdueTasks", "getMyOverdueTasks failed"),
     );
   } else {
-    getMyOverdueTasksMock.mockResolvedValue(overrides?.myOverdueTasks ?? [FAKE_OVERDUE_TASK]);
+    getMyOverdueTasksMock.mockResolvedValue((overrides?.myOverdueTasks ?? [FAKE_OVERDUE_TASK]).map(overdueRow));
   }
 
   // Setup getOverdueTasks
@@ -108,7 +109,7 @@ function buildDeps(overrides?: {
       new KanboardApiError("getOverdueTasks", "getOverdueTasks failed"),
     );
   } else {
-    getOverdueTasksMock.mockResolvedValue(overrides?.allOverdueTasks ?? [FAKE_OVERDUE_TASK]);
+    getOverdueTasksMock.mockResolvedValue((overrides?.allOverdueTasks ?? [FAKE_OVERDUE_TASK]).map(overdueRow));
   }
 
   // Setup getOverdueTasksByProject
@@ -118,7 +119,7 @@ function buildDeps(overrides?: {
     );
   } else {
     getOverdueTasksByProjectMock.mockResolvedValue(
-      overrides?.projectOverdueTasks ?? [FAKE_OVERDUE_TASK],
+      (overrides?.projectOverdueTasks ?? [FAKE_OVERDUE_TASK]).map(overdueRow),
     );
   }
 
@@ -127,6 +128,8 @@ function buildDeps(overrides?: {
       getMyOverdueTasks: getMyOverdueTasksMock,
       getOverdueTasks: getOverdueTasksMock,
       getOverdueTasksByProject: getOverdueTasksByProjectMock,
+      // Kanboard's overdue rows carry few columns: the tool reads the full rows by id.
+      readBatch: fakeReadBatch([taskRow(FAKE_OVERDUE_TASK)]),
     } as unknown as KanboardHandler,
     resolvers: {} as unknown as Resolvers,
   };

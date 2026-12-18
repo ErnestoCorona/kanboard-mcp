@@ -3,23 +3,43 @@
  *
  * Strategy:
  * - `allTools` structural assertions (length, names, required fields).
- * - `registerTools` mock-server assertions (registerTool called 39×, correct names).
+ * - `registerTools` mock-server assertions (registerTool called 41×, correct names).
  * - No real McpServer or KanboardHandler constructed — fully mocked.
  *
  * Cases covered:
- * 1. allTools has exactly 39 entries.
- * 2. All 39 expected tool names are present.
+ * 1. allTools has exactly 41 entries.
+ * 2. All 41 expected tool names are present.
  * 3. Each tool has name, description, inputSchema, and handler defined.
- * 4. registerTools calls server.registerTool exactly 39 times.
+ * 4. registerTools calls server.registerTool exactly 41 times.
  * 5. registerTools registers each tool by its correct name.
  * 6. The registered callback delegates to the tool handler with (args, deps).
+ * 7. Registration options: default and explicit defaults register all 41;
+ *    `localFiles: false` drops the local-file tools (S13); `readOnly: true`
+ *    keeps only the read-only tools (S14).
+ * 8. Tool errors come back as `isError` results with the stable codes of S22,
+ *    including through a real McpServer; unknown errors become a generic
+ *    INTERNAL_ERROR and are logged server-side.
  */
 
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect, vi, afterEach } from "vitest";
+import { z } from "zod";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import type pino from "pino";
 import { allTools, registerTools } from "../../../src/tools/index.js";
 import type { ToolDeps } from "../../../src/tools/index.js";
+import { listProjectsTool } from "../../../src/tools/list-projects.js";
 import type { KanboardHandler } from "../../../src/handler/kanboard.js";
 import type { Resolvers } from "../../../src/handler/resolvers.js";
+import {
+  AuthError,
+  ConfigError,
+  KanboardApiError,
+  NotFoundError,
+  TimeoutError,
+  ValidationError,
+} from "../../../src/shared/errors.js";
 
 // ---------------------------------------------------------------------------
 // Expected tool names in alphabetical order
@@ -47,6 +67,7 @@ const EXPECTED_NAMES = [
   "get_task",
   "list_categories",
   "list_columns",
+  "list_comments",
   "list_my_tasks",
   "list_overdue_tasks",
   "list_projects",
@@ -59,6 +80,7 @@ const EXPECTED_NAMES = [
   "move_task_position",
   "remove_project_user",
   "reopen_task",
+  "search_tasks",
   "update_column",
   "update_comment",
   "update_project",
@@ -81,11 +103,11 @@ const mockDeps: ToolDeps = {
 // ---------------------------------------------------------------------------
 
 describe("allTools — structure", () => {
-  it("has exactly 39 tools", () => {
-    expect(allTools).toHaveLength(39);
+  it("has exactly 41 tools", () => {
+    expect(allTools).toHaveLength(41);
   });
 
-  it("contains all 39 expected tool names", () => {
+  it("contains all 41 expected tool names", () => {
     const names = allTools.map((t) => t.name);
     expect(names).toEqual(expect.arrayContaining([...EXPECTED_NAMES]));
   });
@@ -150,18 +172,12 @@ describe("inputSchema — ZodObject regression guard", () => {
 // ---------------------------------------------------------------------------
 
 describe("registerTools — server registration", () => {
-  function buildMockServer() {
-    return {
-      registerTool: vi.fn(),
-    };
-  }
-
-  it("calls server.registerTool exactly 39 times", () => {
+  it("calls server.registerTool exactly 41 times", () => {
     const server = buildMockServer();
 
     registerTools(server as never, mockDeps);
 
-    expect(server.registerTool).toHaveBeenCalledTimes(39);
+    expect(server.registerTool).toHaveBeenCalledTimes(41);
   });
 
   it("registers each tool by its correct name (first arg)", () => {
@@ -174,7 +190,7 @@ describe("registerTools — server registration", () => {
     );
 
     expect(registeredNames).toEqual(expect.arrayContaining([...EXPECTED_NAMES]));
-    expect(registeredNames).toHaveLength(39);
+    expect(registeredNames).toHaveLength(41);
   });
 
   it("passes description and inputSchema in the config object (second arg)", () => {
@@ -231,5 +247,288 @@ describe("registerTools — server registration", () => {
     expect(handlerSpy).toHaveBeenCalledWith(fakeArgs, mockDeps);
 
     handlerSpy.mockRestore();
+  });
+
+  it("the registered callback returns the tool handler's result unchanged on success", async () => {
+    const okResult = {
+      content: [{ type: "text", text: "[]" }],
+      structuredContent: { projects: [] },
+    };
+    const handlerSpy = vi.spyOn(listProjectsTool, "handler").mockResolvedValue(okResult as never);
+
+    const server = buildMockServer();
+    registerTools(server as never, mockDeps);
+    const cb = callbackFor(server, "list_projects");
+
+    await expect(cb({})).resolves.toBe(okResult);
+
+    handlerSpy.mockRestore();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Helpers shared by the option and error-result suites
+// ---------------------------------------------------------------------------
+
+function buildMockServer() {
+  return { registerTool: vi.fn() };
+}
+
+function registeredNames(server: ReturnType<typeof buildMockServer>): string[] {
+  return server.registerTool.mock.calls.map((call) => call[0] as string);
+}
+
+function callbackFor(
+  server: ReturnType<typeof buildMockServer>,
+  name: string,
+): (args: Record<string, unknown>) => Promise<unknown> {
+  const call = server.registerTool.mock.calls.find((c) => c[0] === name);
+  if (call === undefined) throw new Error(`${name} was not registered`);
+  return call[2] as (args: Record<string, unknown>) => Promise<unknown>;
+}
+
+const READ_ONLY_NAMES = [
+  "get_project",
+  "get_task",
+  "list_categories",
+  "list_columns",
+  "list_comments",
+  "list_my_tasks",
+  "list_overdue_tasks",
+  "list_project_users",
+  "list_projects",
+  "list_subtasks",
+  "list_swimlanes",
+  "list_tasks",
+  "search_tasks",
+];
+
+// ---------------------------------------------------------------------------
+// registerTools — options (S13, S14)
+// ---------------------------------------------------------------------------
+
+describe("registerTools — options", () => {
+  it("without options registers all 41 tools, attach_file_to_task included", () => {
+    const server = buildMockServer();
+
+    registerTools(server as never, mockDeps);
+
+    expect(registeredNames(server).sort()).toEqual([...EXPECTED_NAMES].sort());
+    expect(registeredNames(server)).toContain("attach_file_to_task");
+  });
+
+  it("explicit defaults { localFiles: true, readOnly: false } register all 41 tools", () => {
+    const server = buildMockServer();
+
+    registerTools(server as never, mockDeps, { localFiles: true, readOnly: false });
+
+    expect(registeredNames(server).sort()).toEqual([...EXPECTED_NAMES].sort());
+  });
+
+  it("localFiles: false skips every local-file tool (attach_file_to_task) and keeps the other 40", () => {
+    const server = buildMockServer();
+
+    registerTools(server as never, mockDeps, { localFiles: false });
+
+    const expected = EXPECTED_NAMES.filter((n) => n !== "attach_file_to_task").sort();
+    expect(registeredNames(server).sort()).toEqual(expected);
+    expect(registeredNames(server)).toHaveLength(40);
+  });
+
+  it("readOnly: true registers exactly the tools whose readOnlyHint is true", () => {
+    const server = buildMockServer();
+
+    registerTools(server as never, mockDeps, { readOnly: true });
+
+    expect(registeredNames(server).sort()).toEqual(READ_ONLY_NAMES);
+  });
+
+  it("readOnly: true with localFiles: false registers the same 13 read-only tools", () => {
+    const server = buildMockServer();
+
+    registerTools(server as never, mockDeps, { readOnly: true, localFiles: false });
+
+    expect(registeredNames(server).sort()).toEqual(READ_ONLY_NAMES);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// registerTools — error results with stable codes (S22)
+// ---------------------------------------------------------------------------
+
+const zodError = z.object({ project_id: z.number() }).safeParse({ project_id: "x" }).error;
+
+const ERROR_CASES: [label: string, error: unknown, text: string][] = [
+  [
+    "AuthError (HTTP 401) → AUTH_FAILED",
+    new AuthError("getMyProjects", "HTTP 401 Unauthorized/Forbidden"),
+    "AUTH_FAILED [getMyProjects]: HTTP 401 Unauthorized/Forbidden",
+  ],
+  [
+    "AuthError carrying code 403 → FORBIDDEN",
+    new AuthError("getMyProjects", "HTTP 403 Unauthorized/Forbidden", { code: 403 }),
+    "FORBIDDEN [getMyProjects]: HTTP 403 Unauthorized/Forbidden",
+  ],
+  [
+    "AuthError wrapping a TimeoutError (getMe init) → TIMEOUT",
+    new AuthError("getMe", "getMe() failed during initialization: Request timed out after 15000ms", {
+      cause: new TimeoutError("getMe", "Request timed out after 15000ms"),
+    }),
+    "TIMEOUT [getMe]: Request timed out after 15000ms",
+  ],
+  [
+    "NotFoundError → NOT_FOUND",
+    new NotFoundError("getProjectById", "getProjectById: entity not found"),
+    "NOT_FOUND [getProjectById]: getProjectById: entity not found",
+  ],
+  [
+    "ValidationError → VALIDATION_ERROR",
+    new ValidationError("delete_task", "delete_task: pass confirm: true to proceed."),
+    "VALIDATION_ERROR [delete_task]: delete_task: pass confirm: true to proceed.",
+  ],
+  [
+    "ZodError → VALIDATION_ERROR",
+    zodError,
+    "VALIDATION_ERROR: project_id: Expected number, received string",
+  ],
+  [
+    "KanboardApiError from a JSON-RPC error → UPSTREAM_ERROR",
+    new KanboardApiError("getAllProjects", "Internal error", { code: -32603 }),
+    "UPSTREAM_ERROR [getAllProjects]: Internal error",
+  ],
+  [
+    "KanboardApiError from HTTP 503 → UPSTREAM_ERROR",
+    new KanboardApiError("getAllProjects", "HTTP 503 error", { code: 503 }),
+    "UPSTREAM_ERROR [getAllProjects]: HTTP 503 error",
+  ],
+  [
+    "TimeoutError → TIMEOUT",
+    new TimeoutError("getAllProjects", "Request timed out after 15000ms"),
+    "TIMEOUT [getAllProjects]: Request timed out after 15000ms",
+  ],
+  [
+    "ConfigError (degraded mode) → CONFIG_ERROR",
+    new ConfigError("KANBOARD_URL is required"),
+    "CONFIG_ERROR: KANBOARD_URL is required",
+  ],
+  [
+    "unknown Error → INTERNAL_ERROR with a generic message",
+    new Error("boom: token=s3cr3t at /srv/app/handler.js:12"),
+    "INTERNAL_ERROR: An unexpected error occurred.",
+  ],
+  [
+    "thrown non-Error value → INTERNAL_ERROR with a generic message",
+    "s3cr3t string",
+    "INTERNAL_ERROR: An unexpected error occurred.",
+  ],
+];
+
+describe("registerTools — tool errors become isError results with stable codes (S22)", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it.each(ERROR_CASES)("%s", async (_label, error, text) => {
+    vi.spyOn(listProjectsTool, "handler").mockRejectedValue(error);
+    const server = buildMockServer();
+    registerTools(server as never, mockDeps);
+
+    const result = await callbackFor(server, "list_projects")({});
+
+    expect(result).toEqual({ isError: true, content: [{ type: "text", text }] });
+  });
+
+  it("a missing project with deps.localConfig === false → VALIDATION_ERROR naming project_id / project_identifier", async () => {
+    const getProjectById = vi.fn();
+    const getAllTasks = vi.fn();
+    const deps: ToolDeps = {
+      handler: { getProjectById, getAllTasks } as unknown as KanboardHandler,
+      resolvers: {} as unknown as Resolvers,
+      localConfig: false,
+    };
+    const server = buildMockServer();
+    registerTools(server as never, deps);
+
+    const result = await callbackFor(server, "list_tasks")({});
+
+    expect(result).toEqual({
+      isError: true,
+      content: [
+        {
+          type: "text",
+          text: "VALIDATION_ERROR: Cannot resolve project context: project_id or project_identifier is required.",
+        },
+      ],
+    });
+    expect(getProjectById).not.toHaveBeenCalled();
+    expect(getAllTasks).not.toHaveBeenCalled();
+  });
+
+  it("an unknown project id with deps.localConfig === false → NOT_FOUND", async () => {
+    const getProjectById = vi
+      .fn()
+      .mockRejectedValue(new NotFoundError("getProjectById", "getProjectById: entity not found"));
+    const deps: ToolDeps = {
+      handler: { getProjectById } as unknown as KanboardHandler,
+      resolvers: {} as unknown as Resolvers,
+      localConfig: false,
+    };
+    const server = buildMockServer();
+    registerTools(server as never, deps);
+
+    const result = await callbackFor(server, "list_tasks")({ project_id: 9999 });
+
+    expect(result).toEqual({
+      isError: true,
+      content: [
+        {
+          type: "text",
+          text:
+            "NOT_FOUND: Project ID 9999 (passed as project_id argument) does not exist on the Kanboard server. " +
+            "Check the project_id.",
+        },
+      ],
+    });
+  });
+
+  it("logs an unknown error server-side with the tool name, and does not log known errors", async () => {
+    const error = vi.fn();
+    const logger = { error } as unknown as pino.Logger;
+    const handlerSpy = vi.spyOn(listProjectsTool, "handler");
+    const server = buildMockServer();
+    registerTools(server as never, { ...mockDeps, logger });
+    const cb = callbackFor(server, "list_projects");
+
+    handlerSpy.mockRejectedValueOnce(new NotFoundError("getMyProjects", "gone"));
+    await cb({});
+    expect(error).not.toHaveBeenCalled();
+
+    handlerSpy.mockRejectedValueOnce(new TypeError("x is not a function"));
+    await cb({});
+    expect(error).toHaveBeenCalledOnce();
+    expect(error.mock.calls[0]?.[0]).toMatchObject({ tool: "list_projects", errName: "TypeError" });
+  });
+
+  it("a real McpServer returns the coded isError result to the client", async () => {
+    vi.spyOn(listProjectsTool, "handler").mockRejectedValue(
+      new AuthError("getMyProjects", "HTTP 401 Unauthorized/Forbidden"),
+    );
+    const server = new McpServer({ name: "kanboard-mcp-test", version: "0.0.0" });
+    registerTools(server, mockDeps);
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "errors-test", version: "0.0.0" });
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
+
+    try {
+      const result = await client.callTool({ name: "list_projects", arguments: {} });
+      expect(result).toEqual({
+        isError: true,
+        content: [{ type: "text", text: "AUTH_FAILED [getMyProjects]: HTTP 401 Unauthorized/Forbidden" }],
+      });
+    } finally {
+      await client.close();
+      await server.close();
+    }
   });
 });

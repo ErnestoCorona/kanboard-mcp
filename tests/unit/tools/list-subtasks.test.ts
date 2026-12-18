@@ -82,7 +82,14 @@ describe("list_subtasks tool", () => {
 
     const result = await listSubtasksTool.handler({ task_id: 42 }, { handler, resolvers });
 
-    expect(result.structuredContent).toEqual({ subtasks: FAKE_SUBTASKS, task_id: 42 });
+    // Previous keys hold; v0.4.0 adds the paging fields (S19); stdio deps: limit null (S26, L11).
+    expect(result.structuredContent).toEqual({
+      subtasks: FAKE_SUBTASKS,
+      task_id: 42,
+      total: FAKE_SUBTASKS.length,
+      limit: null,
+      offset: 0,
+    });
     expect(getAllSubtasksMock).toHaveBeenCalledOnce();
     expect(getAllSubtasksMock).toHaveBeenCalledWith(42);
   });
@@ -95,17 +102,18 @@ describe("list_subtasks tool", () => {
     expect(result.structuredContent.task_id).toBe(99);
   });
 
-  it("serializes subtasks as JSON in content text", async () => {
+  it("serializes the structured result (subtasks, task_id, paging) as JSON in content text", async () => {
     const { handler, resolvers } = buildMockDeps();
 
     const result = await listSubtasksTool.handler({ task_id: 42 }, { handler, resolvers });
 
     const firstContent = result.content[0];
     expect(firstContent).toBeDefined();
-    const parsed = JSON.parse(firstContent?.text ?? "[]") as Subtask[];
-    expect(parsed).toHaveLength(2);
-    expect(parsed[0]?.id).toBe(1);
-    expect(parsed[1]?.id).toBe(2);
+    const parsed = JSON.parse(firstContent?.text ?? "{}") as { subtasks: Subtask[]; task_id: number };
+    expect(parsed).toEqual(result.structuredContent);
+    expect(parsed.subtasks).toHaveLength(2);
+    expect(parsed.subtasks[0]?.id).toBe(1);
+    expect(parsed.subtasks[1]?.id).toBe(2);
   });
 
   // ── Empty list ─────────────────────────────────────────────────────────────
