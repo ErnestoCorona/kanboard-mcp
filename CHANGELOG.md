@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] — 2026-12-18
+
 ### Added
 
 - **HTTP transport** — `kanboard-mcp --transport http` (or `KANBOARD_MCP_TRANSPORT=http`) serves MCP over Streamable HTTP for a shared, multi-user server. stdio stays the default.
@@ -295,6 +297,7 @@ SDD change: `mcp-kanboard-v0.3.0-public-ready` (engram topic family `sdd/mcp-kan
 - Integration tests against a live Kanboard instance have not been executed; OQ-01 (JSON-RPC batch support) is verified by harness but pending real-instance confirmation.
 - 7 backlog items deferred to v0.2 — see `v0.2-backlog.md`.
 
+[0.4.0]: https://github.com/ErnestoCorona/kanboard-mcp/releases/tag/v0.4.0
 [0.3.1]: https://github.com/ErnestoCorona/kanboard-mcp/releases/tag/v0.3.1
 [0.3.0]: https://github.com/ErnestoCorona/kanboard-mcp/releases/tag/v0.3.0
 [0.2.6]: https://github.com/ErnestoCorona/kanboard-mcp/releases/tag/v0.2.6
