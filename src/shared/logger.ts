@@ -32,6 +32,16 @@ export const redactionPaths: string[] = [
   "credentials.password",
   "credentials.apiToken",
   "headers.authorization",
+  // HTTP transport: the Authorization header carries `base64(<username>:<api_token>)`.
+  // The transport never passes a header to the logger; these paths are a
+  // second line of defence for an object that reaches it anyway. They match
+  // exact names only, at the top level or one level down.
+  "authorization",
+  "Authorization",
+  "req.headers.Authorization",
+  "headers.Authorization",
+  "*.headers.authorization",
+  "*.headers.Authorization",
 ];
 
 // ---------------------------------------------------------------------------
@@ -70,6 +80,8 @@ export interface CreateLoggerOptions {
  * - `req.headers.authorization` (standard HTTP request log pattern)
  * - `auth.password` and `credentials.password` (explicit, redundant with `*.password` but kept for clarity)
  * - `headers.authorization` (flat header object pattern)
+ * - `authorization`, `*.headers.authorization` and their `Authorization`
+ *   spellings (the HTTP transport's Basic credentials)
  *
  * Additional paths can be passed via `opts.redactExtra`.
  *

@@ -125,8 +125,11 @@ export interface BatchCreateTasksResult {
 // ---------------------------------------------------------------------------
 
 /**
- * Kanboard Project URL shape returned by the API.
- * Kanboard v1.2+ returns an object with board and list URLs instead of a plain string.
+ * Board and list URLs of a project.
+ *
+ * Kanboard v1.2+ returns `{board, list}` (plus `public_board` / feed URLs that
+ * carry the project's public-access token — dropped, spec S21); older versions
+ * a plain string (kept as `board`). The handler makes both absolute (S20).
  */
 export interface ProjectUrl {
   board: string;
@@ -135,6 +138,9 @@ export interface ProjectUrl {
 
 /**
  * Kanboard Project entity.
+ *
+ * Kanboard also returns the project's public-access `token`; it is parsed but
+ * never part of this type or any result (spec S21).
  */
 export interface Project {
   id: number;
@@ -145,14 +151,13 @@ export interface Project {
   is_active: boolean;
   is_public: boolean;
   is_private: boolean;
-  token: string;
   owner_id: number | null;
   default_swimlane: string;
   show_default_swimlane: boolean;
   start_date: string | null;
   end_date: string | null;
-  /** Object with board/list URLs (Kanboard v1.2+), plain string (older), or "" when absent. */
-  url: ProjectUrl | string;
+  /** Board and list URLs: absolute once returned by the handler. */
+  url: ProjectUrl;
 }
 
 /**
@@ -188,6 +193,91 @@ export interface Task {
   /** ISO 8601 or null — normalized from epoch seconds. */
   date_completed: string | null;
   url: string;
+}
+
+/**
+ * A task row of Kanboard's extended task query (`searchTasks`):
+ * the {@link Task} fields plus the joined names and counters of
+ * `TaskFinderModel::getExtendedQuery()` (Kanboard v1.2.59). Names are `null`
+ * when the id is unset or the joined row is missing. The assignee's e-mail and
+ * avatar path, which Kanboard also returns, are dropped (spec S21).
+ */
+export interface TaskRow extends Task {
+  project_name: string | null;
+  column_name: string | null;
+  swimlane_name: string | null;
+  category_name: string | null;
+  assignee_username: string | null;
+  /** Full name of the assignee; `null` when unset or empty. */
+  assignee_name: string | null;
+  nb_comments: number;
+  nb_subtasks: number;
+  nb_completed_subtasks: number;
+  time_estimated: number;
+  time_spent: number;
+}
+
+/**
+ * A row of Kanboard's overdue task query (`getMyOverdueTasks`,
+ * `getOverdueTasks`, `getOverdueTasksByProject`): only these columns, no
+ * `is_active`, column or other dates (`TaskFinderModel::getOverdueTasksQuery()`).
+ */
+export interface OverdueTaskRow {
+  id: number;
+  project_id: number;
+  title: string;
+  /** ISO 8601 or null. */
+  date_due: string | null;
+  owner_id: number | null;
+  creator_id: number | null;
+}
+
+/**
+ * A task as the read tools return it (spec S17, S18, S20, S23): every
+ * {@link Task} field (absolute `url`, `tags` filled), the names next to the ids,
+ * and the counters.
+ *
+ * `*_username` is the Kanboard login; `*_name` is the name Kanboard displays:
+ * the full name, or the username when the user has none. Both are `null` when
+ * the id is unset or the name cannot be learned with the caller's rights
+ * (`creator_username` is only known when the creator is the assignee of a
+ * task in the same result: `getUser` is admin-only).
+ */
+export interface TaskView extends Task {
+  project_name: string | null;
+  column_name: string | null;
+  swimlane_name: string | null;
+  category_name: string | null;
+  owner_username: string | null;
+  owner_name: string | null;
+  creator_username: string | null;
+  creator_name: string | null;
+  nb_comments: number;
+  nb_subtasks: number;
+  nb_completed_subtasks: number;
+  time_estimated: number;
+  time_spent: number;
+}
+
+/**
+ * A task comment as `list_comments` and `get_task` (include: comments) return
+ * it. The author's e-mail and avatar path, which Kanboard returns, are dropped
+ * (spec S21).
+ */
+export interface TaskComment {
+  id: number;
+  task_id: number;
+  /** `null` when the comment has no author (user id 0). */
+  user_id: number | null;
+  username: string | null;
+  /** Display name: the full name, or the username when the user has none. */
+  name: string | null;
+  /** ISO 8601 or null. */
+  date_creation: string | null;
+  /** ISO 8601 or null. */
+  date_modification: string | null;
+  /** Comment text (Markdown). */
+  comment: string;
 }
 
 /**
