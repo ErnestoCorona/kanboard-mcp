@@ -10,6 +10,7 @@
  */
 
 import { z } from "zod";
+import { LIST_DEFAULT_LIMIT, pageSize, paginate, paginationShape } from "./pagination.js";
 import { resolveProjectContext } from "./kanboard-context.js";
 import type { KanboardHandler } from "../handler/kanboard.js";
 import type { Resolvers } from "../handler/resolvers.js";
@@ -26,12 +27,13 @@ export const ListProjectUsersInput = z
       .int()
       .positive()
       .optional()
-      .describe("Numeric project id. Falls back to .kanboard.yaml when omitted."),
+      .describe("Numeric project id (stdio: falls back to .kanboard.yaml when omitted)."),
     project_identifier: z
       .string()
       .min(1)
       .optional()
-      .describe("Short project identifier. Falls back to .kanboard.yaml when omitted."),
+      .describe("Short project identifier (stdio: falls back to .kanboard.yaml when omitted)."),
+    ...paginationShape(LIST_DEFAULT_LIMIT),
   })
   .strict();
 
@@ -44,6 +46,10 @@ export type ListProjectUsersInput = z.infer<typeof ListProjectUsersInput>;
 export interface ToolDeps {
   handler: KanboardHandler;
   resolvers: Resolvers;
+  /** `false`: no .kanboard.yaml, no project cache; project_id / project_identifier required (HTTP). */
+  localConfig?: boolean;
+  /** `true` (HTTP): without `limit`, the first 100; unset (stdio): every member. */
+  pageByDefault?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -52,7 +58,7 @@ export interface ToolDeps {
 
 interface ListProjectUsersResult {
   content: { type: "text"; text: string }[];
-  structuredContent: { users: ProjectMember[] };
+  structuredContent: { users: ProjectMember[]; total: number; limit: number | null; offset: number };
 }
 
 // ---------------------------------------------------------------------------
@@ -63,9 +69,10 @@ export const listProjectUsersTool = {
   name: "list_project_users",
   description:
     "List the members of a Kanboard project (user_id + username pairs). " +
-    "Provide project_id or project_identifier, or configure .kanboard.yaml in your project root. " +
+    "Requires project_id or project_identifier (stdio: or a .kanboard.yaml in your project root). " +
     "Works for any user who can see the project — does not require admin permissions. " +
-    "Use the returned user_ids to assign tasks (create_task owner_id), add comments, etc.",
+    "Use the returned user_ids to assign tasks (create_task owner_id), add comments, etc. " +
+    "Returns { users, total, limit, offset } sorted by user_id (limit 1-100; default 100 over HTTP, all over stdio).",
   inputSchema: ListProjectUsersInput,
   handler: async (raw: unknown, deps: ToolDeps): Promise<ListProjectUsersResult> => {
     const input = ListProjectUsersInput.parse(raw);
@@ -75,12 +82,18 @@ export const listProjectUsersTool = {
       ...(input.project_identifier !== undefined
         ? { explicitProjectIdentifier: input.project_identifier }
         : {}),
+      ...(deps.localConfig === false ? { localConfig: false } : {}),
     });
 
-    const users = await deps.handler.getProjectUsers(ctx.projectId);
+    const page = paginate(
+      await deps.handler.getProjectUsers(ctx.projectId),
+      pageSize(input.limit, LIST_DEFAULT_LIMIT, deps.pageByDefault),
+      input.offset,
+    );
+    const structuredContent = { users: page.items, total: page.total, limit: page.limit, offset: page.offset };
     return {
-      content: [{ type: "text", text: JSON.stringify(users, null, 2) }],
-      structuredContent: { users },
+      content: [{ type: "text", text: JSON.stringify(structuredContent, null, 2) }],
+      structuredContent,
     };
   },
 };

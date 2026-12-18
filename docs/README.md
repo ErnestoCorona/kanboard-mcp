@@ -26,21 +26,26 @@ Goal-oriented. You know what you want; we tell you how to get there.
 - [Set up integration tests](./how-to/set-up-integration-tests.md) — point the integration suite at a sandbox Kanboard project safely, with cleanup.
 - [Use application mode for bots and CI](./how-to/use-app-mode-for-bots-and-ci.md) — run kanboard-mcp under a service identity instead of a personal account.
 - [Debug with MCP Inspector](./how-to/debug-with-mcp-inspector.md) — inspect tool schemas, fire individual calls, and watch JSON-RPC traffic in a browser UI.
+- [Deploy the HTTP transport](./how-to/deploy-http-transport.md) — run one shared server over HTTP (npx, node or Docker), behind a TLS proxy, read-only for assistants, with per-request credentials, and size its memory.
+- [Serve an assistant on behalf of users](./how-to/serve-an-assistant-on-behalf-of-users.md) — let one service account read Kanboard for people who never give the assistant a token, each seeing no more than in Kanboard.
 
 ## 📖 Reference — facts and tables
 
 Lookup-oriented. Read it when you need an exact answer.
 
-- [Configuration](./reference/configuration.md) — every environment variable and `.kanboard.yaml` field, with defaults and validation rules.
-- [Tools](./reference/tools.md) — all 39 tools, grouped by domain, with required and optional inputs.
-- [Errors](./reference/errors.md) — the error envelope, error types, and what each one means.
+- [Configuration](./reference/configuration.md) — every command-line argument, environment variable and `.kanboard.yaml` field, with defaults and validation rules.
+- [Tools](./reference/tools.md) — every tool, grouped by domain, with required and optional inputs.
+- [Errors](./reference/errors.md) — the error result, the stable error codes, and what each one means.
+- [HTTP transport](./reference/http-transport.md) — endpoints, the `Authorization` header, environment variables, limits, status codes and logging of `--transport http`.
+- [Delegated mode](./reference/delegated-mode.md) — the `X-Kanboard-On-Behalf-Of-User-Id` header, its variables, every refusal, what a person can see, cost, cache and logs.
 
 ## 💡 Explanation — the *why*
 
 Understanding-oriented. Read these when you want to know how the server thinks.
 
 - [The access-control model](./explanation/access-control.md) — why authorization is delegated entirely to Kanboard's project ACL, and what that means in practice.
-- [Authentication modes](./explanation/authentication-modes.md) — personal vs application mode, when to use each, and what changes under the hood.
+- [Authentication modes](./explanation/authentication-modes.md) — personal vs application mode, when to use each, what changes under the hood, and how the HTTP transport takes credentials per request.
+- [Delegated identity](./explanation/delegated-identity.md) — why a service account may read on behalf of a person, what the server trusts, and what the person sees less (and once more) than in Kanboard.
 - [Retries and redaction](./explanation/retry-and-redaction.md) — why we retry reads but never writes, and how secrets are kept out of logs.
 - [The batch architecture](./explanation/the-batch-architecture.md) — why JSON-RPC 2.0 batching matters for AI workflows, and where the limits come from.
 
@@ -48,7 +53,6 @@ Understanding-oriented. Read these when you want to know how the server thinks.
 
 ## What's not in these docs (yet)
 
-- HTTP / SSE transport — coming in v0.4.
 - Webhooks and IMAP-to-task ingestion — coming in v0.5.
 
 If you'd like to contribute a tutorial or recipe, see [CONTRIBUTING.md](../CONTRIBUTING.md).

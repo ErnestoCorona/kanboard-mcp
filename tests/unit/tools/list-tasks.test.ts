@@ -21,6 +21,7 @@ import { KanboardApiError } from "../../../src/shared/errors.js";
 import type { KanboardHandler } from "../../../src/handler/kanboard.js";
 import type { Resolvers } from "../../../src/handler/resolvers.js";
 import type { Task } from "../../../src/shared/types.js";
+import { fakeReadBatch, taskRow } from "./fake-read-batch.js";
 
 // ---------------------------------------------------------------------------
 // Mock resolveProjectContext
@@ -86,7 +87,10 @@ function buildDeps(overrides?: { getAllTasksResult?: Task[] | "throw" }): {
   }
 
   const deps = {
-    handler: { getAllTasks: getAllTasksMock } as unknown as KanboardHandler,
+    handler: {
+      getAllTasks: getAllTasksMock,
+      readBatch: fakeReadBatch([taskRow(FAKE_TASK)]),
+    } as unknown as KanboardHandler,
     resolvers: {} as unknown as Resolvers,
   };
 
@@ -112,6 +116,7 @@ describe("list_tasks — happy path", () => {
     const result = await listTasksTool.handler({ project_id: 12 }, deps);
 
     expect(getAllTasksMock).toHaveBeenCalledWith({ project_id: 12, status_id: 1 });
+    // Previous keys and every previous task field still hold.
     expect(result.structuredContent).toMatchObject({
       tasks: [FAKE_TASK],
       project_id: 12,

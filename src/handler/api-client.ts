@@ -6,6 +6,17 @@
  * - HTTP Basic auth header construction (mode-aware: personal / app)
  * - JSON-RPC 2.0 envelope construction (single call and batch array)
  * - Timeout via AbortSignal.timeout() — per-attempt, each retry gets its own signal
+ * - Cancellation via an optional caller signal (HTTP transport: one per request):
+ *   once it is aborted, the pending call fails, nothing is retried and nothing
+ *   further is sent
+ * - Redirects of the endpoint: followed by default (stdio), refused with
+ *   `followRedirects: false` (HTTP transport)
+ * - Size of an answer: not limited by default (stdio). With `answerLimit` (HTTP
+ *   transport) the body is read as a stream and counted: an answer above the
+ *   limit, or one there is no room for, is dropped and fails the call, and is
+ *   not asked for again. A body that stops arriving fails as the request would
+ *   have before its headers: a timeout as a timeout, a connection that breaks
+ *   off as a network error
  * - Retry policy: idempotent methods only (get*, search*, find*), max 2 retries
  * - Exponential backoff: [300ms, 900ms]
  * - HTTP error → typed error mapping (two levels: transport + JSON-RPC)
@@ -48,11 +59,73 @@ import { createLogger } from "../shared/logger.js";
  * @param logger  - Optional Pino logger injection (used in tests). Defaults to createLogger().
  * @param fetchImpl - Optional fetch implementation injection (used with undici MockAgent in tests).
  *                  Defaults to global fetch.
+ * @param signal  - Optional. Cancels the work of this client: once it is aborted, a pending
+ *                  call fails at once, is not retried, and every later call fails before
+ *                  anything is sent. The HTTP transport passes the signal of the request it
+ *                  serves; stdio passes none.
+ * @param followRedirects - Whether a redirect of the JSON-RPC endpoint is followed. Default
+ *                  `true` (fetch's own behaviour: a 307/308 re-sends the body, and the
+ *                  `Authorization` header to the same origin). `false`: a 3xx answer is an
+ *                  error that tells the operator to set `KANBOARD_URL` to the final URL.
+ * @param answerLimit - Optional. Bounds what an answer of Kanboard may cost: see
+ *                  {@link AnswerLimit}. Without it an answer of any size is read with
+ *                  `Response.json()`, as it always was (stdio).
  */
 export interface ApiClientOptions {
   config: KanboardConfig;
   logger?: Logger;
   fetchImpl?: typeof fetch;
+  signal?: AbortSignal;
+  followRedirects?: boolean;
+  answerLimit?: AnswerLimit;
+}
+
+/**
+ * A bound on the answers of Kanboard, for a client that serves many callers
+ * from one process (the HTTP transport). With it the body of an answer is read
+ * as a stream, and every chunk is counted as it arrives:
+ *
+ * - an answer that declares (`Content-Length`) more than `maxBytes` is refused
+ *   before anything of it is read; one that turns out larger is dropped at the
+ *   chunk that passes `maxBytes`;
+ * - every chunk is offered to `reserve` with its size in bytes. `false` means
+ *   there is no room for it: the answer is dropped.
+ *
+ * A dropped answer is not read further (its body is cancelled), fails the call
+ * with a `KanboardApiError` (tool result `UPSTREAM_ERROR`) that says which of
+ * the two it was, and is never asked for again by the retry logic: the same
+ * answer would come back. `giveBack` is then told how many bytes had been
+ * reserved for it; so it is for an answer that cannot be used for any other
+ * reason (it broke off, it timed out, its caller is gone, it is not JSON).
+ *
+ * A body that stops arriving fails the call as the request would have before
+ * its headers came: the time limit of the attempt as a `TimeoutError`
+ * (`TIMEOUT`, not retried), a connection that breaks off as a network error
+ * (`UPSTREAM_ERROR`, retried for an idempotent method). A body that arrived
+ * whole and is not JSON fails as `Server returned non-JSON response`.
+ *
+ * The bytes of an answer that was taken stay reserved: whoever gave the limit
+ * knows how long the data lives. Only a complete body is decoded and parsed.
+ * Bytes are counted as fetch hands them out, that is after decompression, and
+ * collected in one buffer that grows with them: never one object per chunk.
+ */
+export interface AnswerLimit {
+  /** Largest body of one answer, in bytes. */
+  maxBytes: number;
+  /**
+   * Called for every chunk of a body, with its size in bytes, before the chunk
+   * is kept. Return `false` to refuse it.
+   */
+  reserve: (bytes: number) => boolean;
+  /** Called with the bytes reserved for an answer that was dropped. Optional. */
+  giveBack?: (bytes: number) => void;
+  /**
+   * Called once for every answer of Kanboard with a 2xx status, before its
+   * body is read, also when the body is then dropped: Kanboard accepted the
+   * credentials of the call (wrong ones are answered with 401). Optional. The
+   * HTTP transport notes it for its access line.
+   */
+  accepted?: () => void;
 }
 
 // ---------------------------------------------------------------------------
@@ -110,8 +183,133 @@ function isObject(v: unknown): v is Record<string, unknown> {
 // Retry helpers
 // ---------------------------------------------------------------------------
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+/**
+ * Wait `ms`. With a `signal`, the wait ends as soon as the signal is aborted
+ * (or at once when it already is): nobody is left to retry for.
+ */
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal === undefined) return new Promise((resolve) => setTimeout(resolve, ms));
+  return new Promise((resolve) => {
+    if (signal.aborted) {
+      resolve();
+      return;
+    }
+    const done = (): void => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal.addEventListener("abort", done, { once: true });
+  });
+}
+
+/** Message of the error a cancelled call fails with (see `ApiClientOptions.signal`). */
+const CANCELLED_MESSAGE = "Request cancelled: its caller is gone or the server is shutting down.";
+
+/** At most this much of a `Location` header is logged. */
+const LOGGED_LOCATION_MAX_LENGTH = 500;
+
+/**
+ * Errors of an answer that was dropped because of an {@link AnswerLimit}. They
+ * carry no code, as a network error does, but must never be retried: asking
+ * again would bring the same answer.
+ */
+const DROPPED_ANSWERS = new WeakSet<KanboardApiError>();
+
+/** Of those, the errors of an answer that was larger than `maxBytes`: see {@link isAnswerTooLarge}. */
+const TOO_LARGE_ANSWERS = new WeakSet<KanboardApiError>();
+
+/**
+ * Whether `err` is the error of an answer that was dropped because it is
+ * larger than the `maxBytes` of its {@link AnswerLimit} (declared or counted),
+ * of a single call or of a batch. Not for an answer there was no room for, and
+ * never for an error built elsewhere with the same text.
+ *
+ * Delegated mode needs it: the answer to a task or project nobody may see can
+ * be dropped for its size where the answer for one that does not exist (403,
+ * `false`) is not, and the two must look alike (spec S32).
+ */
+export function isAnswerTooLarge(err: unknown): boolean {
+  return err instanceof KanboardApiError && TOO_LARGE_ANSWERS.has(err);
+}
+
+const BYTES_PER_MIB = 1024 * 1024;
+
+/** First size of the buffer an answer is collected in, unless its first chunk is larger. */
+const ANSWER_BUFFER_START_BYTES = 16 * 1024;
+
+/**
+ * The bytes of one answer, collected in ONE buffer that doubles when it is
+ * full, never beyond `maxBytes`. Not a list of the chunks as they came: a body
+ * may arrive one byte per chunk, and every chunk kept as an object of its own
+ * cost about two hundred bytes of heap per byte of answer (T16 check, finding
+ * C). Copying is linear in the answer: each byte is copied once on arrival and
+ * on average about once more when the buffer grows.
+ */
+class AnswerBytes {
+  readonly #maxBytes: number;
+  #buffer = new Uint8Array(0);
+  #length = 0;
+
+  public constructor(maxBytes: number) {
+    this.#maxBytes = maxBytes;
+  }
+
+  /** Add `chunk`. The caller has made sure that the answer stays within `maxBytes`. */
+  public append(chunk: Uint8Array): void {
+    const needed = this.#length + chunk.byteLength;
+    if (needed > this.#buffer.byteLength) {
+      let capacity = Math.max(this.#buffer.byteLength * 2, ANSWER_BUFFER_START_BYTES);
+      while (capacity < needed) capacity *= 2;
+      const grown = new Uint8Array(Math.max(needed, Math.min(capacity, this.#maxBytes)));
+      grown.set(this.#buffer.subarray(0, this.#length));
+      this.#buffer = grown;
+    }
+    this.#buffer.set(chunk, this.#length);
+    this.#length = needed;
+  }
+
+  /** The bytes so far, without a copy. */
+  public bytes(): Uint8Array {
+    return this.#buffer.subarray(0, this.#length);
+  }
+
+  /** Let go of the buffer. */
+  public clear(): void {
+    this.#buffer = new Uint8Array(0);
+    this.#length = 0;
+  }
+}
+
+/** A limit in bytes as an error text names it: in MiB when it is a whole number of them. */
+function formatLimit(bytes: number): string {
+  return bytes >= BYTES_PER_MIB && bytes % BYTES_PER_MIB === 0
+    ? `${String(bytes / BYTES_PER_MIB)} MiB`
+    : `${String(bytes)} bytes`;
+}
+
+/** The error of an answer that is larger than `limit.maxBytes`. */
+function answerTooLarge(methodCtx: string, limit: AnswerLimit): KanboardApiError {
+  const err = new KanboardApiError(
+    methodCtx,
+    `Kanboard's answer is larger than this server reads (limit: ${formatLimit(limit.maxBytes)} per answer). ` +
+      "Narrow the request: use a search, or a smaller project scope.",
+  );
+  DROPPED_ANSWERS.add(err);
+  TOO_LARGE_ANSWERS.add(err);
+  return err;
+}
+
+/** The error of an answer `limit.reserve` had no room for. */
+function noRoomForAnswer(methodCtx: string): KanboardApiError {
+  const err = new KanboardApiError(
+    methodCtx,
+    "This server is holding too much Kanboard data for other requests right now. " +
+      "Repeat the call in a moment; narrow it (a search, a smaller project scope) if it keeps failing.",
+  );
+  DROPPED_ANSWERS.add(err);
+  return err;
 }
 
 /**
@@ -156,11 +354,15 @@ function parseRetryAfter(header: string | null): number | undefined {
  * (null / false). Those are handled upstream in `kanboard.ts`.
  */
 export class ApiClient {
+  readonly #baseUrl: string;
   readonly #endpoint: string;
   readonly #authHeader: string;
   readonly #defaultTimeoutMs: number;
   readonly #logger: Logger;
   readonly #fetch: typeof fetch;
+  readonly #signal: AbortSignal | undefined;
+  readonly #followRedirects: boolean;
+  readonly #answerLimit: AnswerLimit | undefined;
   #callId = 0;
 
   public constructor(opts: ApiClientOptions) {
@@ -179,16 +381,29 @@ export class ApiClient {
     }
 
     const normalized = config.url.replace(/\/+$/, "");
+    this.#baseUrl = normalized;
     this.#endpoint = `${normalized}${JSONRPC_ENDPOINT_PATH}`;
     this.#authHeader = `Basic ${Buffer.from(`${username}:${config.apiToken}`).toString("base64")}`;
     this.#defaultTimeoutMs = config.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.#logger = opts.logger ?? createLogger();
     this.#fetch = opts.fetchImpl ?? fetch;
+    this.#signal = opts.signal;
+    this.#followRedirects = opts.followRedirects ?? true;
+    this.#answerLimit = opts.answerLimit;
   }
 
   // ---------------------------------------------------------------------------
   // Public API
   // ---------------------------------------------------------------------------
+
+  /**
+   * The configured Kanboard base URL (`KANBOARD_URL`) without trailing slashes.
+   * Read-only: used to build absolute task / project URLs when Kanboard
+   * returns none or a relative one (spec S20).
+   */
+  public get baseUrl(): string {
+    return this.#baseUrl;
+  }
 
   /**
    * Execute a single JSON-RPC call and return the `result` field.
@@ -221,7 +436,7 @@ export class ApiClient {
       if (attempt > 0) {
         const delay = RETRY_BACKOFF_MS[attempt - 1] ?? RETRY_BACKOFF_MS[RETRY_BACKOFF_MS.length - 1] ?? 900;
         this.#logger.warn({ method, attempt, delayMs: delay }, "retrying json-rpc call");
-        await sleep(delay);
+        await sleep(delay, this.#signal);
       }
 
       const requestId = ++this.#callId;
@@ -279,6 +494,12 @@ export class ApiClient {
           throw err;
         }
 
+        if (this.#isCancelled()) {
+          // Nobody waits for the result any more: no retry, and nothing to report as a failure.
+          this.#logger.debug({ method }, "json-rpc call cancelled");
+          throw err;
+        }
+
         if (err instanceof KanboardApiError) {
           // Check if we should retry (HTTP transport errors only, not JSON-RPC app errors)
           // We retry if: idempotent + has retryable cause + not last attempt
@@ -330,7 +551,7 @@ export class ApiClient {
       if (attempt > 0) {
         const delay = RETRY_BACKOFF_MS[attempt - 1] ?? RETRY_BACKOFF_MS[RETRY_BACKOFF_MS.length - 1] ?? 900;
         this.#logger.warn({ count: calls.length, attempt, delayMs: delay }, "retrying json-rpc batch");
-        await sleep(delay);
+        await sleep(delay, this.#signal);
       }
 
       const body = this.#buildBatchBody(calls);
@@ -356,6 +577,11 @@ export class ApiClient {
 
       } catch (err) {
         if (err instanceof TimeoutError || err instanceof AuthError) {
+          throw err;
+        }
+
+        if (this.#isCancelled()) {
+          this.#logger.debug({ count: calls.length }, "json-rpc batch cancelled");
           throw err;
         }
 
@@ -406,13 +632,27 @@ export class ApiClient {
     return JSON.stringify(envelopes);
   }
 
+  /** Whether the caller's signal (if any) has been aborted: see `ApiClientOptions.signal`. */
+  #isCancelled(): boolean {
+    return this.#signal?.aborted === true;
+  }
+
+  /** The error of a cancelled call. Callers must not retry it: check `#isCancelled()`. */
+  #cancelledError(methodCtx: string, cause?: unknown): KanboardApiError {
+    return new KanboardApiError(methodCtx, CANCELLED_MESSAGE, cause === undefined ? {} : { cause });
+  }
+
   /**
    * Execute a single POST fetch to the JSON-RPC endpoint.
-   * Handles timeout, network errors, and HTTP-level error mapping.
+   * Handles timeout, cancellation, network errors, and HTTP-level error mapping.
    * Returns the parsed JSON body (type unknown — caller validates shape).
    */
   async #doFetch(body: string, methodCtx: string): Promise<unknown> {
+    // A cancelled client sends nothing more, not even a request that would be aborted at once.
+    if (this.#isCancelled()) throw this.#cancelledError(methodCtx);
+
     let res: Response;
+    const timeout = AbortSignal.timeout(this.#defaultTimeoutMs);
 
     try {
       res = await this.#fetch(this.#endpoint, {
@@ -423,9 +663,12 @@ export class ApiClient {
           Authorization: this.#authHeader,
         },
         body,
-        signal: AbortSignal.timeout(this.#defaultTimeoutMs),
+        signal: this.#signal === undefined ? timeout : AbortSignal.any([timeout, this.#signal]),
+        // Without the option fetch follows redirects, as it always did here.
+        ...(this.#followRedirects ? {} : { redirect: "manual" as const }),
       });
     } catch (err) {
+      if (this.#isCancelled()) throw this.#cancelledError(methodCtx, err);
       // Network error or AbortSignal.timeout() fired
       const isTimeout =
         (err instanceof DOMException && err.name === "TimeoutError") ||
@@ -439,13 +682,39 @@ export class ApiClient {
       throw ne;
     }
 
+    // A redirect that was not followed (`followRedirects: false`). Following it would send the
+    // caller's request, and to the same origin its credentials, wherever the answer points.
+    if (!this.#followRedirects && res.status >= 300 && res.status < 400) {
+      this.#logger.warn(
+        {
+          method: methodCtx,
+          status: res.status,
+          location: res.headers.get("Location")?.slice(0, LOGGED_LOCATION_MAX_LENGTH) ?? null,
+        },
+        "Kanboard answered with a redirect, which is not followed: set KANBOARD_URL to the final URL",
+      );
+      void res.body?.cancel().catch(() => undefined);
+      // The target stays in the log: the caller only learns what the operator has to fix.
+      throw new KanboardApiError(
+        methodCtx,
+        `Kanboard answered with a redirect (HTTP ${String(res.status)}), which is not followed. ` +
+          "KANBOARD_URL must be the final URL of the Kanboard instance.",
+        { code: res.status },
+      );
+    }
+
     // HTTP-level error handling
     if (!res.ok) {
       const retryAfterHeader = res.headers.get("Retry-After");
       const retryAfter = parseRetryAfter(retryAfterHeader);
 
       if (res.status === 401 || res.status === 403) {
-        const err = new AuthError(methodCtx, `HTTP ${String(res.status)} Unauthorized/Forbidden`, { cause: undefined });
+        // The status is kept as `code` so tool results can tell AUTH_FAILED (401)
+        // from FORBIDDEN (403).
+        const err = new AuthError(methodCtx, `HTTP ${String(res.status)} Unauthorized/Forbidden`, {
+          code: res.status,
+          cause: undefined,
+        });
         throw err;
       }
 
@@ -466,11 +735,15 @@ export class ApiClient {
       );
     }
 
+    // With a limit the body is counted while it is read; without one, read as it always was.
+    if (this.#answerLimit !== undefined) return this.#readLimited(res, methodCtx, this.#answerLimit, timeout);
+
     // Parse JSON body
     let parsed: unknown;
     try {
       parsed = await res.json();
     } catch (err) {
+      if (this.#isCancelled()) throw this.#cancelledError(methodCtx, err);
       throw new KanboardApiError(
         methodCtx,
         "Server returned non-JSON response",
@@ -479,6 +752,94 @@ export class ApiClient {
     }
 
     return parsed;
+  }
+
+  /**
+   * Read the body of a successful answer within `limit` and parse it: what
+   * `Response.json()` does, but chunk by chunk, so that an answer above the
+   * limit, or one `limit.reserve` has no room for, is dropped as soon as that
+   * is known instead of being read to its end.
+   *
+   * Every failure cancels what is left of the body and gives back the bytes
+   * reserved so far. A body that stops arriving fails as the request would have
+   * before its headers ({@link AnswerLimit}): `timeout` (the time limit of this
+   * attempt) as a `TimeoutError`, anything else as a network error. One that
+   * arrived whole and is not JSON fails as it does without a limit; every
+   * answer of a client that was cancelled fails as cancelled.
+   */
+  async #readLimited(
+    res: Response,
+    methodCtx: string,
+    limit: AnswerLimit,
+    timeout: AbortSignal,
+  ): Promise<unknown> {
+    // Kanboard answered with 2xx: it took the credentials, whatever becomes of the body.
+    limit.accepted?.();
+
+    // Refused unread when it says itself that it is too large. (`null`, no header, counts as 0.)
+    const declared = Number(res.headers.get("Content-Length"));
+    if (Number.isFinite(declared) && declared > limit.maxBytes) {
+      void res.body?.cancel().catch(() => undefined);
+      throw answerTooLarge(methodCtx, limit);
+    }
+
+    const body = res.body as ReadableStream<Uint8Array> | null;
+    const reader = body?.getReader();
+    const answer = new AnswerBytes(limit.maxBytes);
+    let reserved = 0;
+    try {
+      if (reader !== undefined) {
+        for (;;) {
+          const { done, value } = await this.#nextChunk(reader, methodCtx, timeout);
+          if (done) break;
+          if (reserved + value.byteLength > limit.maxBytes) throw answerTooLarge(methodCtx, limit);
+          if (!limit.reserve(value.byteLength)) throw noRoomForAnswer(methodCtx);
+          reserved += value.byteLength;
+          answer.append(value);
+        }
+      }
+      // As `Response.json()` decodes: UTF-8, a byte order mark dropped, invalid bytes replaced.
+      const text = new TextDecoder().decode(answer.bytes());
+      answer.clear();
+      return JSON.parse(text) as unknown;
+    } catch (err) {
+      answer.clear();
+      void reader?.cancel().catch(() => undefined);
+      if (reserved > 0) limit.giveBack?.(reserved);
+      // A caller that is gone was cancelled, whatever else was wrong with the answer: its limit
+      // may refuse every byte from the moment it went.
+      if (this.#isCancelled()) throw this.#cancelledError(methodCtx, err);
+      // Dropped (too large, no room), timed out, broken off: each says so itself.
+      if (err instanceof KanboardApiError) throw err;
+      throw new KanboardApiError(
+        methodCtx,
+        "Server returned non-JSON response",
+        { code: -32700, cause: err },
+      );
+    }
+  }
+
+  /**
+   * The next chunk of a body. A body that fails while it arrives fails the
+   * call as the request would have before its headers (`#doFetch`): when the
+   * time limit of the attempt has passed, as a `TimeoutError`; otherwise as a
+   * network error, which the retry logic treats as one.
+   */
+  async #nextChunk(
+    reader: ReadableStreamDefaultReader<Uint8Array>,
+    methodCtx: string,
+    timeout: AbortSignal,
+  ): Promise<Awaited<ReturnType<ReadableStreamDefaultReader<Uint8Array>["read"]>>> {
+    try {
+      return await reader.read();
+    } catch (err) {
+      if (timeout.aborted) {
+        throw new TimeoutError(methodCtx, `Request timed out after ${String(this.#defaultTimeoutMs)}ms`, { cause: err });
+      }
+      throw new KanboardApiError(methodCtx, `Network error: ${err instanceof Error ? err.message : String(err)}`, {
+        cause: err,
+      });
+    }
   }
 
   /**
@@ -535,11 +896,13 @@ export class ApiClient {
    * Application-level JSON-RPC errors (negative codes) are NOT transport errors.
    *
    * Transport errors: HTTP 429, 5xx, network errors.
-   * NOT transport: JSON-RPC app errors (code < 0), 401, 403, 404.
+   * NOT transport: JSON-RPC app errors (code < 0), 401, 403, 404, and an
+   * answer that was dropped because of `answerLimit`.
    */
   #isTransportError(err: KanboardApiError): boolean {
     if (err instanceof AuthError) return false;
     if (err instanceof TimeoutError) return false;
+    if (DROPPED_ANSWERS.has(err)) return false;
     const code = err.code;
     if (code === undefined) {
       // Network error (no code) — transient

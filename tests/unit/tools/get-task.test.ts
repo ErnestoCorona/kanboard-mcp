@@ -19,6 +19,7 @@ import { NotFoundError, KanboardApiError } from "../../../src/shared/errors.js";
 import type { KanboardHandler } from "../../../src/handler/kanboard.js";
 import type { Resolvers } from "../../../src/handler/resolvers.js";
 import type { Task } from "../../../src/shared/types.js";
+import { fakeReadBatch, taskRow } from "./fake-read-batch.js";
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -69,7 +70,7 @@ function buildDeps(overrides?: { getTaskResult?: Task | "notfound" | "apierror" 
   }
 
   const deps = {
-    handler: { getTask: getTaskMock } as unknown as KanboardHandler,
+    handler: { getTask: getTaskMock, readBatch: fakeReadBatch([taskRow(FAKE_TASK)]) } as unknown as KanboardHandler,
     resolvers: {} as unknown as Resolvers,
   };
 
@@ -87,7 +88,8 @@ describe("get_task — happy path", () => {
     const result = await getTaskTool.handler({ task_id: 42 }, deps);
 
     expect(getTaskMock).toHaveBeenCalledWith(42);
-    expect(result.structuredContent).toEqual(FAKE_TASK);
+    // Every previous field still holds (v0.4.0 adds names, counters, tags).
+    expect(result.structuredContent).toMatchObject(FAKE_TASK);
   });
 
   it("response content is JSON string of the task", async () => {

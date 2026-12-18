@@ -9,13 +9,24 @@
  *
  * Note: getOverdueTasksByUser is NOT exposed by Kanboard JSON-RPC API v1 — that
  * branch is unsupported. Use scope="mine" for current-user overdue tasks.
+ *
+ * Kanboard's overdue rows carry only id, title, date_due, project and people
+ * ids, so the full rows are read by id in one enrichment batch (searchTasks per
+ * project, getTaskTags, getProjectUsers): every task has the full fields, names,
+ * tags and an absolute url (S17, S20, S23). Sorted by task id, paged (S19;
+ * without limit: 25 over HTTP, every task over stdio).
+ * Kanboard calls: the overdue call (+ project check for scope="project") + the
+ * enrichment batch (one per 500 items, see task-enrichment.ts).
  */
 
 import { z } from "zod";
 import { resolveProjectContext } from "./kanboard-context.js";
+import { pageSize, paginate, paginationShape, TASK_LIST_DEFAULT_LIMIT } from "./pagination.js";
+import { byTaskId, enrichTaskRefs, TaskNotReturnedError } from "./task-enrichment.js";
+import { AuthError } from "../shared/errors.js";
 import type { KanboardHandler } from "../handler/kanboard.js";
 import type { Resolvers } from "../handler/resolvers.js";
-import type { Task } from "../shared/types.js";
+import type { OverdueTaskRow, TaskView } from "../shared/types.js";
 
 // ---------------------------------------------------------------------------
 // Input schema
@@ -30,7 +41,7 @@ export const ListOverdueTasksInput = z
         'Scope of overdue tasks to return: ' +
           '"mine" (default) = tasks overdue for the current user via getMyOverdueTasks; ' +
           '"all" = all overdue tasks across all projects (admin-level) via getOverdueTasks; ' +
-          '"project" = overdue tasks for a specific project (requires project_id or .kanboard.yaml) ' +
+          '"project" = overdue tasks for a specific project (requires project_id or project_identifier; stdio: or .kanboard.yaml) ' +
           'via getOverdueTasksByProject.',
       ),
     project_id: z
@@ -45,6 +56,7 @@ export const ListOverdueTasksInput = z
       .describe(
         'Required when scope="project": Kanboard project identifier string (overrides .kanboard.yaml).',
       ),
+    ...paginationShape(TASK_LIST_DEFAULT_LIMIT),
   })
   .strict();
 
@@ -57,6 +69,21 @@ export type ListOverdueTasksInput = z.infer<typeof ListOverdueTasksInput>;
 export interface ToolDeps {
   handler: KanboardHandler;
   resolvers: Resolvers;
+  /** `false`: no .kanboard.yaml, no project cache; project_id / project_identifier required (HTTP). */
+  localConfig?: boolean;
+  /** `true` (HTTP): without `limit`, the first 25; unset (stdio): every task. */
+  pageByDefault?: boolean;
+  /** Set for a delegated request: its handler fails closed, nothing is returned unenriched. */
+  actingUserId?: number;
+}
+
+/** Kanboard refused to enrich a task of the page, or did not return it. */
+function isEnrichmentGap(err: unknown): boolean {
+  return err instanceof TaskNotReturnedError || (AuthError.is(err) && err.code === 403);
+}
+
+function refsOf(rows: readonly OverdueTaskRow[]): { id: number; project_id: number; owner_id: number | null; creator_id: number | null }[] {
+  return rows.map((r) => ({ id: r.id, project_id: r.project_id, owner_id: r.owner_id, creator_id: r.creator_id }));
 }
 
 // ---------------------------------------------------------------------------
@@ -65,7 +92,14 @@ export interface ToolDeps {
 
 interface ListOverdueTasksResult {
   content: { type: "text"; text: string }[];
-  structuredContent: { tasks: Task[] };
+  structuredContent: {
+    tasks: TaskView[];
+    /** Overdue tasks of projects the caller cannot read in full: Kanboard's overdue row only. */
+    unenriched?: OverdueTaskRow[];
+    total: number;
+    limit: number | null;
+    offset: number;
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -76,25 +110,29 @@ export const listOverdueTasksTool = {
   name: "list_overdue_tasks",
   description:
     'List overdue tasks with configurable scope. ' +
-    'scope="mine" (default): overdue tasks for the authenticated user. ' +
-    'scope="all": all overdue tasks across all projects (admin token required). ' +
-    'scope="project": overdue tasks for a specific project (pass project_id or use .kanboard.yaml). ' +
-    'Note: getOverdueTasksByUser is not supported by the Kanboard JSON-RPC API. ' +
-    'Returns an empty array when nothing is overdue.',
+    'scope="mine" (default): your overdue tasks. ' +
+    'scope="all": all overdue tasks across all projects (needs an administrator or the application token; ' +
+    "in delegated mode: the projects the person can see). " +
+    'scope="project": one project (project_id or project_identifier; stdio: or .kanboard.yaml). ' +
+    'Returns { tasks, total, limit, offset }: tasks sorted by id, ' +
+    `limit 1-100 (default ${String(TASK_LIST_DEFAULT_LIMIT)} over HTTP, all tasks over stdio), ` +
+    "each with names next to the ids, tags and an absolute url; " +
+    'tasks is empty when nothing is overdue. Overdue tasks of projects the caller cannot read in full ' +
+    'are listed under unenriched with Kanboard\'s overdue fields only.',
   inputSchema: ListOverdueTasksInput,
   handler: async (raw: unknown, deps: ToolDeps): Promise<ListOverdueTasksResult> => {
     const input = ListOverdueTasksInput.parse(raw);
 
-    let tasks: Task[];
+    let rows: OverdueTaskRow[];
 
     switch (input.scope) {
       case "mine": {
-        tasks = await deps.handler.getMyOverdueTasks();
+        rows = await deps.handler.getMyOverdueTasks();
         break;
       }
 
       case "all": {
-        tasks = await deps.handler.getOverdueTasks();
+        rows = await deps.handler.getOverdueTasks();
         break;
       }
 
@@ -105,8 +143,9 @@ export const listOverdueTasksTool = {
           ...(input.project_identifier !== undefined
             ? { explicitProjectIdentifier: input.project_identifier }
             : {}),
+          ...(deps.localConfig === false ? { localConfig: false } : {}),
         });
-        tasks = await deps.handler.getOverdueTasksByProject(ctx.projectId);
+        rows = await deps.handler.getOverdueTasksByProject(ctx.projectId);
         break;
       }
 
@@ -117,7 +156,42 @@ export const listOverdueTasksTool = {
       }
     }
 
-    const structuredContent = { tasks };
+    const page = paginate(
+      [...rows].sort(byTaskId),
+      pageSize(input.limit, TASK_LIST_DEFAULT_LIMIT, deps.pageByDefault),
+      input.offset,
+    );
+    let tasks: TaskView[];
+    const unenriched: OverdueTaskRow[] = [];
+    try {
+      ({ tasks } = await enrichTaskRefs(deps.handler, refsOf(page.items)));
+    } catch (err) {
+      // Kanboard's overdue lists can name tasks of projects the caller cannot read (an
+      // administrator's scope "all", an assignment kept after leaving a project). Rather than
+      // failing the whole list, each project is enriched on its own and the rows of a project
+      // that cannot be are returned as Kanboard gave them. Delegated requests fail closed.
+      if (deps.actingUserId !== undefined || !isEnrichmentGap(err)) throw err;
+      tasks = [];
+      const byProject = new Map<number, OverdueTaskRow[]>();
+      for (const row of page.items) byProject.set(row.project_id, [...(byProject.get(row.project_id) ?? []), row]);
+      for (const rows of byProject.values()) {
+        try {
+          tasks.push(...(await enrichTaskRefs(deps.handler, refsOf(rows))).tasks);
+        } catch (projectErr) {
+          if (!isEnrichmentGap(projectErr)) throw projectErr;
+          unenriched.push(...rows);
+        }
+      }
+      tasks.sort(byTaskId);
+    }
+
+    const structuredContent = {
+      tasks,
+      ...(unenriched.length > 0 ? { unenriched } : {}),
+      total: page.total,
+      limit: page.limit,
+      offset: page.offset,
+    };
 
     return {
       content: [{ type: "text", text: JSON.stringify(structuredContent, null, 2) }],

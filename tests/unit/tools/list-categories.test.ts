@@ -70,7 +70,9 @@ describe("list_categories", () => {
     const result = await listCategoriesTool.handler({ project_id: 5 }, built.deps);
 
     expect(built.getAllCategoriesMock).toHaveBeenCalledWith(5);
-    expect(result.structuredContent).toEqual({ categories: [FAKE_CATEGORY] });
+    // Previous key holds; v0.4.0 adds the paging fields (S19).
+    // stdio deps (no pageByDefault): the whole list, limit null (S26, L11).
+    expect(result.structuredContent).toEqual({ categories: [FAKE_CATEGORY], total: 1, limit: null, offset: 0 });
   });
 
   it("resolves via identifier when project_id absent", async () => {
@@ -87,7 +89,7 @@ describe("list_categories", () => {
     built.getAllCategoriesMock.mockResolvedValue([]);
 
     const result = await listCategoriesTool.handler({}, built.deps);
-    expect(result.structuredContent).toEqual({ categories: [] });
+    expect(result.structuredContent).toEqual({ categories: [], total: 0, limit: null, offset: 0 });
   });
 
   it("falls back to yaml/context when both fields omitted", async () => {

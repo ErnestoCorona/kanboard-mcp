@@ -36,7 +36,7 @@ The Inspector starts a local web UI (default `http://127.0.0.1:6274`) and a prox
 
 ### 2. Connect, then explore the Tools tab
 
-The UI auto-connects on launch. Click **Tools** in the left nav: all 39 tools appear, grouped by domain. Click any one to see:
+The UI auto-connects on launch. Click **Tools** in the left nav: all 41 tools appear (13 with `--read-only`). Click any one to see:
 
 - Its full input schema, derived from the Zod definition at startup.
 - Its output schema (same source of truth).
@@ -103,11 +103,11 @@ Calls made via the Inspector under app mode are authored by the `jsonrpc` system
 | Symptom | Likely cause | Fix |
 |---------|--------------|-----|
 | `Invalid parameter format: KANBOARD_URL. Use key=value format.` | The Inspector's own CLI parsed `-e KANBOARD_URL` instead of forwarding it to `docker` | Add `--` right after `inspector`. Everything after `--` is forwarded verbatim to the spawned command. |
-| Inspector launches but no tools appear | Server exited at startup (bad env, wrong token) | Check the terminal — the server logs validation errors to stderr before exit. Most often it's `KANBOARD_URL` missing or a typo. |
-| `KANBOARD_API_TOKEN environment variable is required` | Env vars aren't being passed through to the child | Set them on the line that launches the Inspector, not in a separate shell. The Inspector forwards the parent env to the spawned command. |
+| Inspector launches but no tools appear | The server exited at startup: an invalid `KANBOARD_MCP_READ_ONLY` or `KANBOARD_MCP_TRANSPORT` | Check the terminal: the server writes the reason to stderr before it exits. (Missing or wrong credentials, and an invalid `LOG_LEVEL`, do not stop it: see the next row.) |
+| Every tool call returns `CONFIG_ERROR: KANBOARD_API_TOKEN is required but was not set. …` (or another variable, `LOG_LEVEL` included) | Env vars aren't being passed through to the child, so the server runs in degraded mode | Set them on the line that launches the Inspector, not in a separate shell. The Inspector forwards the parent env to the spawned command. |
 | Inspector shows "Connection closed" mid-call | The configured `KANBOARD_TIMEOUT_MS` was too short, the server aborted | Raise `KANBOARD_TIMEOUT_MS` (e.g. `30000`) and reconnect. The default 15 s is conservative; a slow Kanboard or large `list_tasks` may need more. |
 | Browser tab loads but says "Invalid session token" | You opened the URL without the auto-generated token | Re-copy the full URL the CLI printed (`?token=...`) — the token is per-process. |
-| Tool call returns `confirmation: required` error | You hit a destructive tool (`delete_*`, `remove_*`) without the flag | Set `confirmation: true` in the form before re-firing. This is enforced at the schema layer — same behavior your agent would see. |
+| Tool call returns `MCP error -32602: Input validation error: …` naming `confirm` | You hit a destructive tool (`delete_*`, `remove_project_user`) without the flag | Set `confirm: true` in the form before re-firing. This is enforced at the schema layer — same behavior your agent would see. |
 
 ## See also
 

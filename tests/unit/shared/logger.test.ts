@@ -101,6 +101,41 @@ describe("logger — redactionPaths export", () => {
   it("includes headers.authorization path", () => {
     expect(redactionPaths).toContain("headers.authorization");
   });
+
+  it.each(["authorization", "Authorization", "*.headers.authorization", "*.headers.Authorization"])(
+    "includes the HTTP transport path %s",
+    (path) => {
+      expect(redactionPaths).toContain(path);
+    },
+  );
+});
+
+describe("logger — Authorization header redaction (HTTP transport)", () => {
+  const BASIC = `Basic ${Buffer.from(`alice:${TEST_TOKEN}`).toString("base64")}`;
+
+  it.each([
+    ["top-level authorization", { authorization: BASIC }],
+    ["top-level Authorization", { Authorization: BASIC }],
+    ["req.headers.authorization", { req: { headers: { authorization: BASIC } } }],
+    ["headers.authorization", { headers: { authorization: BASIC } }],
+    ["<any>.headers.authorization", { request: { headers: { authorization: BASIC } } }],
+    ["<any>.headers.Authorization", { upstream: { headers: { Authorization: BASIC } } }],
+  ])("redacts %s with the runtime logger", (_name, obj) => {
+    const chunks: Buffer[] = [];
+    const stream = new PassThrough();
+    stream.on("data", (chunk: Buffer) => chunks.push(chunk));
+    const logger = pino(
+      { level: "info", redact: { paths: redactionPaths, censor: "[REDACTED]" } },
+      stream as unknown as Writable,
+    );
+
+    logger.info(obj, "object with an Authorization header");
+
+    const line = chunks.join("");
+    expect(line).toContain("[REDACTED]");
+    expect(line).not.toContain(BASIC);
+    expect(line).not.toContain(Buffer.from(`alice:${TEST_TOKEN}`).toString("base64"));
+  });
 });
 
 describe("logger — credential redaction (token literal must not appear in output)", () => {
@@ -319,5 +354,39 @@ describe("logger — redactExtra option", () => {
     expect(line).toBeDefined();
     // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
     expect(line!).not.toContain(TEST_TOKEN);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// LOG_LEVEL from the environment: a bad value must not end the process at import
+// ---------------------------------------------------------------------------
+
+describe("logger — LOG_LEVEL taken from the environment", () => {
+  const saved = process.env["LOG_LEVEL"];
+  const restore = (): void => {
+    if (saved === undefined) delete process.env["LOG_LEVEL"];
+    else process.env["LOG_LEVEL"] = saved;
+  };
+
+  it.each(["", "verbose", "INFO "])("falls back to info for %j instead of throwing", (value) => {
+    process.env["LOG_LEVEL"] = value;
+    try {
+      expect(createLogger().level).toBe("info");
+    } finally {
+      restore();
+    }
+  });
+
+  it.each(["debug", "warn", "silent"])("keeps the valid level %s", (value) => {
+    process.env["LOG_LEVEL"] = value;
+    try {
+      expect(createLogger().level).toBe(value);
+    } finally {
+      restore();
+    }
+  });
+
+  it("still throws for an invalid level passed explicitly (loadEnv validates those)", () => {
+    expect(() => createLogger({ level: "verbose" as unknown as "info" })).toThrow();
   });
 });

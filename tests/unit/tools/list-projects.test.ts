@@ -32,13 +32,12 @@ const FAKE_PROJECT: Project = {
   is_active: true,
   is_public: false,
   is_private: false,
-  token: "",
   owner_id: null,
   default_swimlane: "Default swimlane",
   show_default_swimlane: true,
   start_date: null,
   end_date: null,
-  url: "http://kanboard/project/1",
+  url: { board: "http://kanboard/project/1", list: "http://kanboard/project/1/list" },
 };
 
 // ---------------------------------------------------------------------------

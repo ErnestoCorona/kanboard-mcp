@@ -3,7 +3,7 @@
  */
 
 import { describe, it, expect } from "vitest";
-import { TaskSchema } from "../../../src/schemas/task.js";
+import { OverdueTaskRowSchema, TaskRowSchema, TaskSchema } from "../../../src/schemas/task.js";
 
 // Representative Kanboard getTask fixture (Kanboard returns all fields as strings)
 const fullTaskFixture = {
@@ -167,5 +167,75 @@ describe("TaskSchema — unknown fields (passthrough)", () => {
   it("parses task with extra unknown fields without throwing", () => {
     const withExtra = { ...fullTaskFixture, extra_field: "ignored" };
     expect(() => TaskSchema.parse(withExtra)).not.toThrow();
+  });
+});
+
+// Kanboard stores NULL in these columns for a task created without them (review finding F2).
+describe("TaskSchema — null in description, color_id and reference", () => {
+  it.each(["description", "color_id", "reference"] as const)("%s null → empty string", (field) => {
+    const result = TaskSchema.parse({ ...fullTaskFixture, [field]: null });
+
+    expect(result[field]).toBe("");
+  });
+
+  it("all three null at once, in a searchTasks row too", () => {
+    const raw = { ...fullTaskFixture, description: null, color_id: null, reference: null };
+
+    expect(TaskSchema.parse(raw)).toMatchObject({ description: "", color_id: "", reference: "" });
+    expect(TaskRowSchema.parse(raw)).toMatchObject({ description: "", color_id: "", reference: "" });
+  });
+
+  it("leaves a task with values exactly as it was decoded before", () => {
+    // The whole decoded task of the fixture, pinned: accepting null changes nothing for values.
+    expect(TaskSchema.parse(fullTaskFixture)).toEqual({
+      id: 42,
+      project_id: 1,
+      title: "Implement feature X",
+      description: "Detailed description",
+      status: true,
+      column_id: 5,
+      swimlane_id: null,
+      owner_id: 7,
+      creator_id: 3,
+      category_id: null,
+      color_id: "red",
+      position: 3,
+      priority: 2,
+      score: 5,
+      reference: "TICKET-42",
+      tags: ["frontend", "bug"],
+      date_creation: new Date(1746000000 * 1000).toISOString(),
+      date_modification: new Date(1746100000 * 1000).toISOString(),
+      date_due: null,
+      date_started: null,
+      date_moved: new Date(1746050000 * 1000).toISOString(),
+      date_completed: null,
+      url: "https://pm.example.com/task/42",
+    });
+  });
+
+  it("keeps the defaults of a missing field: \"\" for description and reference, blue for color_id", () => {
+    const { description: _d, color_id: _c, reference: _r, ...rest } = fullTaskFixture;
+
+    expect(TaskSchema.parse(rest)).toMatchObject({ description: "", color_id: "blue", reference: "" });
+  });
+
+  it("keeps an empty string an empty string", () => {
+    expect(TaskSchema.parse({ ...fullTaskFixture, description: "", color_id: "", reference: "" })).toMatchObject({
+      description: "",
+      color_id: "",
+      reference: "",
+    });
+  });
+
+  it.each(["description", "color_id", "reference"] as const)("still refuses a %s that is neither text nor null", (field) => {
+    expect(TaskSchema.safeParse({ ...fullTaskFixture, [field]: 7 }).success).toBe(false);
+    expect(TaskSchema.safeParse({ ...fullTaskFixture, [field]: ["x"] }).success).toBe(false);
+  });
+
+  it("still refuses null where a task must have a value", () => {
+    expect(TaskSchema.safeParse({ ...fullTaskFixture, title: null }).success).toBe(false);
+    expect(TaskSchema.safeParse({ ...fullTaskFixture, project_id: null }).success).toBe(false);
+    expect(OverdueTaskRowSchema.safeParse({ id: 1, project_id: 1, title: null }).success).toBe(false);
   });
 });

@@ -22,7 +22,8 @@ import { listMyTasksTool } from "../../../src/tools/list-my-tasks.js";
 import { KanboardApiError } from "../../../src/shared/errors.js";
 import type { KanboardHandler } from "../../../src/handler/kanboard.js";
 import type { Resolvers } from "../../../src/handler/resolvers.js";
-import type { Task } from "../../../src/shared/types.js";
+import type { Task, TaskRow } from "../../../src/shared/types.js";
+import { fakeReadBatch, taskRow } from "./fake-read-batch.js";
 
 // ---------------------------------------------------------------------------
 // Mock resolveProjectContext
@@ -73,7 +74,7 @@ const FAKE_TASK: Task = {
 // Helpers
 // ---------------------------------------------------------------------------
 
-function buildDeps(overrides?: { searchTasksResult?: Task[] | "throw" }): {
+function buildDeps(overrides?: { searchTasksResult?: TaskRow[] | "throw" }): {
   deps: { handler: KanboardHandler; resolvers: Resolvers };
   searchTasksMock: ReturnType<typeof vi.fn>;
 } {
@@ -84,11 +85,14 @@ function buildDeps(overrides?: { searchTasksResult?: Task[] | "throw" }): {
       new KanboardApiError("searchTasks", "searchTasks failed"),
     );
   } else {
-    searchTasksMock.mockResolvedValue(overrides?.searchTasksResult ?? [FAKE_TASK]);
+    searchTasksMock.mockResolvedValue(overrides?.searchTasksResult ?? [taskRow(FAKE_TASK)]);
   }
 
   const deps = {
-    handler: { searchTasks: searchTasksMock } as unknown as KanboardHandler,
+    handler: {
+      searchTasks: searchTasksMock,
+      readBatch: fakeReadBatch([taskRow(FAKE_TASK)]),
+    } as unknown as KanboardHandler,
     resolvers: {} as unknown as Resolvers,
   };
 
@@ -142,6 +146,7 @@ describe("list_my_tasks — happy path", () => {
 
     const result = await listMyTasksTool.handler({}, deps);
 
+    // Every previous task field still holds.
     expect(result.structuredContent).toMatchObject({ tasks: [FAKE_TASK] });
     // No subtasks field — spec says tasks only
     const sc = result.structuredContent as Record<string, unknown>;

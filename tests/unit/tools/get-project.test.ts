@@ -18,7 +18,7 @@
 
 import { describe, it, expect, vi } from "vitest";
 import { getProjectTool } from "../../../src/tools/get-project.js";
-import { KanboardApiError, NotFoundError } from "../../../src/shared/errors.js";
+import { KanboardApiError, NotFoundError, ProjectUnavailableError, toToolErrorResult } from "../../../src/shared/errors.js";
 import type { KanboardHandler } from "../../../src/handler/kanboard.js";
 import type { Resolvers } from "../../../src/handler/resolvers.js";
 import type { Project } from "../../../src/shared/types.js";
@@ -35,13 +35,12 @@ const FAKE_PROJECT: Project = {
   is_active: true,
   is_public: false,
   is_private: false,
-  token: "",
   owner_id: null,
   default_swimlane: "Default swimlane",
   show_default_swimlane: true,
   start_date: null,
   end_date: null,
-  url: "http://kanboard/project/42",
+  url: { board: "http://kanboard/project/42", list: "http://kanboard/project/42/list" },
 };
 
 // ---------------------------------------------------------------------------
@@ -162,6 +161,28 @@ describe("get_project — handler error propagation", () => {
     };
 
     await expect(getProjectTool.handler({ project_id: 999 }, deps)).rejects.toBeInstanceOf(NotFoundError);
+  });
+
+  it.each([
+    ["getProjectByIdentifier", { project_identifier: "NOPE" }],
+    ["getProjectByName", { project_name: "No such project" }],
+  ] as const)("%s: Kanboard's 'not found or not accessible' reaches the caller as NOT_FOUND", async (method, input) => {
+    const lookup = vi.fn().mockRejectedValue(new ProjectUnavailableError(method));
+    const deps = {
+      handler: { [method]: lookup } as unknown as KanboardHandler,
+      resolvers: {} as unknown as Resolvers,
+    };
+
+    const caught = await getProjectTool.handler(input, deps).catch((err: unknown) => err);
+
+    expect(caught).toBeInstanceOf(ProjectUnavailableError);
+    expect(toToolErrorResult(caught).content[0]?.text).toBe(`NOT_FOUND [${method}]: Project not found or not accessible.`);
+  });
+
+  it("says in its description that NOT_FOUND covers a project the caller may not access", () => {
+    expect(getProjectTool.description).toContain(
+      "Returns NOT_FOUND when no match exists or the caller has no access to the project.",
+    );
   });
 
   it("propagates KanboardApiError from getProjectByName", async () => {

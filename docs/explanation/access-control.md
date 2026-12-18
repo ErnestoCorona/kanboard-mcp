@@ -2,7 +2,7 @@
 
 Kanboard MCP does not implement its own permission system. Every authorization decision — *can this caller see this project, edit this task, delete this column* — is delegated to Kanboard's existing project ACL. The server is a thin protocol adapter, not a security boundary.
 
-This document explains why that's the design, what it means in practice, and where the natural seams are for different deployment shapes.
+This document explains why that's the design, what it means in practice, and where the natural seams are for different deployment shapes. One mode narrows Kanboard's answer on purpose: [delegated mode](#delegated-mode-the-one-place-the-server-filters) over HTTP.
 
 ---
 
@@ -14,13 +14,13 @@ If you can't see project #42 when you log into Kanboard as Maria, then Maria's p
 
 ## How a tool call gets authorized
 
-The flow is the same for every one of the 39 tools:
+The flow is the same for every tool (41 over stdio):
 
 ```
 MCP client → kanboard-mcp → Kanboard JSON-RPC API
-   (env)        (HTTP Basic           (ACL check on
-   token         auth, no             every operation,
-   only)         decisions)           per Kanboard's rules)
+ (token from    (HTTP Basic           (ACL check on
+  env, or per    auth, no             every operation,
+  HTTP request)  decisions)           per Kanboard's rules)
 ```
 
 1. The client invokes the tool. The server validates inputs against the Zod schema (fail-fast on bad arguments).
@@ -28,7 +28,7 @@ MCP client → kanboard-mcp → Kanboard JSON-RPC API
 3. Kanboard checks its own ACL: project membership, role (manager / member / viewer), per-project settings.
 4. Kanboard returns either the data or a permission error. The server passes that response back to the client, unchanged in substance.
 
-The server never inspects the user's roles, never caches permissions, never short-circuits a call. If you're curious whether a given operation will succeed, the only honest answer is "ask Kanboard" — which is what every tool call already does.
+Outside delegated mode the server never inspects the user's roles, never caches permissions, never short-circuits a call. If you're curious whether a given operation will succeed, the only honest answer is "ask Kanboard" — which is what every tool call already does.
 
 ## Why we delegate
 
@@ -48,17 +48,19 @@ Every Kanboard API token already carries an identity. A personal token is bound 
 
 ## What this means in practice
 
-### One user per server process
+### Over stdio: one user per server process
 
-The MCP is single-tenant by design. One process, one token, one identity. If you and a teammate both use Kanboard MCP from your own editors, you each run your own instance with your own credentials — that's the intended shape.
+Over stdio the MCP is single-tenant by design. One process, one token, one identity. If you and a teammate both use Kanboard MCP from your own editors, you each run your own instance with your own credentials — that's the intended shape.
 
 This is enforced naturally by the way MCP clients work: each client config block points at a `command` + `env` pair, and the env carries the token. Two users on two machines never share state.
 
-### Sharing a single MCP across users is not supported in v0.3
+### Over HTTP: one token per request
 
-If you want multiple humans to share one running MCP instance (e.g. a server-side deployment that several agents talk to over HTTP), the v0.3 stdio transport is the wrong tool. Personal-mode tokens identify exactly one user; app-mode tokens identify the system, not a person. Neither route gives you per-caller authorization.
+From 0.4.0 one running server can serve many people: `--transport http` takes the credentials from each request's `Authorization` header, builds everything for that request from them, and shares nothing with the next one. Every ACL check is still Kanboard's, just with the token chosen per request instead of at process start. See [Authentication modes](./authentication-modes.md#http-credentials-per-request).
 
-This is why **multi-tenant per-user authentication via headers** is on the v0.4 roadmap. The HTTP/SSE transport will accept a per-request token (or a per-request JWT) so the same running server can act as different users for different connections — still delegating every ACL check to Kanboard, just with the token chosen at request time instead of at process startup.
+### Delegated mode: the one place the server filters
+
+An assistant whose users never give it a token can read on their behalf through one ordinary service account (`KANBOARD_MCP_HTTP_DELEGATION`, off by default). Here the server does make a decision: it asks Kanboard which projects the person has a role in, and releases only data of the projects that the person and the service account share. It never widens what the service account's token can read; it only narrows it. Why and how: [Delegated identity](./delegated-identity.md).
 
 ### Application mode is a different identity, not a privilege escalation
 
@@ -77,33 +79,35 @@ Neither one is "more powerful in general" — they're different identities with 
 
 There's no cached state to invalidate. The next tool call hits Kanboard, Kanboard rejects the credentials, the server returns the error. No restart required, no cache flush.
 
+Two exceptions in [delegated mode](./delegated-identity.md): a person removed from a project can read it for up to 60 seconds (the cache of their projects), and a **disabled** Kanboard user keeps their project roles, so the server keeps serving them. The client's own sign-in is the gate there.
+
 ### Adding a teammate to a project requires no MCP changes
 
 You add Maria to project #42 in Kanboard. The next time her MCP instance calls `list_projects()`, #42 appears. No server config update, no role grant, no environment change. The MCP didn't know about the project before and doesn't need to know about it now — Kanboard's response is the source of truth.
 
 ### Destructive tools have an extra schema-level guard
 
-`delete_*` and `remove_*` tools refuse to run unless the caller passes `confirmation: true`. This is *not* an authorization check — it's a typo guard. Kanboard's ACL still has the final say. The guard exists because an agent issuing a "remove the duplicate column" request shouldn't accidentally wipe a non-duplicate one on a slip; it's enforced at the schema layer, before the HTTP request is built.
+`delete_*` tools and `remove_project_user` refuse to run unless the caller passes `confirm: true`. This is *not* an authorization check — it's a typo guard. Kanboard's ACL still has the final say. The guard exists because an agent issuing a "remove the duplicate column" request shouldn't accidentally wipe a non-duplicate one on a slip; it's enforced at the schema layer, before the HTTP request is built.
 
 ### Logs never expose the token
 
-Pino structured logging redacts `apiToken`, `req.headers.authorization`, and `credentials.apiToken` at every log level. Even when debugging access issues at `LOG_LEVEL=debug`, the token never reaches stdout, stderr, or any sink. Permission errors surface as their Kanboard-side message, never as a leaked Authorization header.
+Pino structured logging redacts `apiToken`, `password`, `authorization`, `req.headers.authorization`, and `credentials.apiToken` (among others) at every log level; over HTTP the `Authorization` header is never passed to the logger in the first place. Even when debugging access issues at `LOG_LEVEL=debug`, the token never reaches stdout, stderr, or any sink. Permission errors surface as their Kanboard-side message, never as a leaked Authorization header.
 
 ## Common confusions
 
 ### "Can I restrict which tools a user can call?"
 
-Not at the MCP layer. The 39 tools are exposed to anyone with a valid token. What each tool *does* when invoked is gated by Kanboard's ACL — so a user without write access to project #42 will get a clean permission error from `update_task`, but the tool itself remains listed.
+Only all or nothing: `--read-only` (or `KANBOARD_MCP_READ_ONLY=true`) registers just the 13 read tools, for every caller of that server. Otherwise every tool is listed for anyone with a valid token, and what it *does* is gated by Kanboard's ACL — so a user without write access to project #42 will get a clean permission error from `update_task`, but the tool itself remains listed. Delegated requests always get the read tools only.
 
-If you need tool-level restriction (e.g. "this agent can read but not write"), the right place to enforce it is upstream of the MCP — at the agent / client level — or with a Kanboard user whose role doesn't include the relevant permissions in the first place.
+For anything finer, enforce it upstream of the MCP — at the agent / client level — or with a Kanboard user whose role doesn't include the relevant permissions in the first place.
 
 ### "Can the agent escalate its own permissions?"
 
-No. The token is fixed at server startup. There is no tool that re-reads the environment, no tool that switches identities, no in-protocol way to elevate. The agent operates exactly as the configured user, for the full lifetime of the process.
+No. Over stdio the token is fixed at server startup; over HTTP it is the one in the request. There is no tool that re-reads the environment, no tool that switches identities, no in-protocol way to elevate. The agent operates exactly as the user whose token it uses. (In delegated mode the header names a person, and that can only narrow what the service account's token reads.)
 
 ### "What if I rotate a token while the server is running?"
 
-The currently-running process keeps the old token in memory until restart. Rotate, restart the MCP instance (or restart your editor), and the new token takes effect on the next process start. There is no in-memory cache to flush separately — process restart *is* the rotation step.
+Over stdio the currently-running process keeps the old token in memory until restart. Rotate, restart the MCP instance (or restart your editor), and the new token takes effect on the next process start. There is no in-memory cache to flush separately — process restart *is* the rotation step. Over HTTP nothing to restart: the next request carries the new token.
 
 ### "Should each developer have their own token, or share one?"
 
@@ -117,6 +121,7 @@ The cost of separate tokens is roughly zero — they're free to generate in Kanb
 ## See also
 
 - [Authentication modes](./authentication-modes.md) — deep dive into personal vs application mode and what each one means at the HTTP layer.
+- [Delegated identity](./delegated-identity.md) — the service account that reads on behalf of a person, and where its boundary is.
 - [Retries and redaction](./retry-and-redaction.md) — why reads retry but writes never do, and how secrets stay out of logs.
 - [Use application mode for bots and CI](../how-to/use-app-mode-for-bots-and-ci.md) — recipe for service-identity deployments.
 - [Configuration reference](../reference/configuration.md) — environment variables and defaults.

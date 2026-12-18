@@ -40,7 +40,7 @@ Retries on reads cover the most common transient failures:
 The retry strategy:
 
 - Up to **3 attempts** total (1 original + 2 retries).
-- **Exponential backoff** with jitter: ~200ms, ~500ms, then surrender.
+- **Backoff** of 300 ms, then 900 ms, then surrender (`RETRY_BACKOFF_MS` in `src/shared/constants.ts`).
 - **Never** triggered for 4xx (other than 429), 401, 403 — those are terminal.
 
 Three attempts is enough to cover the long tail of transient failures without making the user wait noticeably long for a permanent failure.
@@ -51,7 +51,7 @@ The Pino logger is configured to redact secrets at every log level. This is non-
 
 ### What's redacted
 
-The redaction list, in `src/lib/logger.ts`:
+The redaction list, in `src/shared/logger.ts`:
 
 - `apiToken`
 - `req.headers.authorization`

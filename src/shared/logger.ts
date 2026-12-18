@@ -32,6 +32,16 @@ export const redactionPaths: string[] = [
   "credentials.password",
   "credentials.apiToken",
   "headers.authorization",
+  // HTTP transport: the Authorization header carries `base64(<username>:<api_token>)`.
+  // The transport never passes a header to the logger; these paths are a
+  // second line of defence for an object that reaches it anyway. They match
+  // exact names only, at the top level or one level down.
+  "authorization",
+  "Authorization",
+  "req.headers.Authorization",
+  "headers.Authorization",
+  "*.headers.authorization",
+  "*.headers.Authorization",
 ];
 
 // ---------------------------------------------------------------------------
@@ -70,6 +80,8 @@ export interface CreateLoggerOptions {
  * - `req.headers.authorization` (standard HTTP request log pattern)
  * - `auth.password` and `credentials.password` (explicit, redundant with `*.password` but kept for clarity)
  * - `headers.authorization` (flat header object pattern)
+ * - `authorization`, `*.headers.authorization` and their `Authorization`
+ *   spellings (the HTTP transport's Basic credentials)
  *
  * Additional paths can be passed via `opts.redactExtra`.
  *
@@ -83,7 +95,12 @@ export interface CreateLoggerOptions {
  * ```
  */
 export function createLogger(opts: CreateLoggerOptions = {}): Logger {
-  const level = opts.level ?? process.env["LOG_LEVEL"] ?? "info";
+  // A level passed in was validated by the caller (loadEnv). One read straight from the
+  // environment is not: this runs when modules load, before validation, and an empty or
+  // unknown value would make pino throw and end the process before it can say why.
+  const fromEnv = process.env["LOG_LEVEL"];
+  const level =
+    opts.level ?? (fromEnv !== undefined && fromEnv in pino.levels.values ? fromEnv : "info");
 
   const paths = opts.redactExtra !== undefined ? [...redactionPaths, ...opts.redactExtra] : redactionPaths;
 

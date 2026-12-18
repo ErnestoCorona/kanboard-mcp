@@ -3,7 +3,7 @@
 By the end of this tutorial you will have:
 
 - ✅ Kanboard MCP wired into Claude Code
-- ✅ A successful self-test against your Kanboard instance
+- ✅ A verified connection to your Kanboard instance
 - ✅ A new task created on your board, by an agent, from a natural-language prompt
 
 **Time required:** about 5 minutes.
@@ -47,39 +47,11 @@ Replace the three `your-...` values with your real ones.
 
 > **Don't have `.mcp.json` yet?** That's fine — Claude Code will read this file on next start. You can also use `~/.claude.json` for a global configuration that applies to every project.
 
-## 3. Verify the connection
-
-Before bringing Claude Code in, confirm the server can talk to your Kanboard:
-
-```bash
-KANBOARD_URL=https://your-kanboard.example.com \
-KANBOARD_USERNAME=your-login \
-KANBOARD_API_TOKEN=your-token \
-npx -y @ernestocorona/kanboard-mcp selftest
-```
-
-You should see four lines like this:
-
-```
-[ok] kanboard server version: 1.x.x
-[ok] authenticated as: your-login (id=3)
-[ok] visible projects: 7
-[ok] selftest passed (3 checks)
-```
-
-**If you see an error**, the most common causes are:
-
-- **`401 Unauthorized`** → token is wrong or you have a typo in the username.
-- **`ENOTFOUND` / `ECONNREFUSED`** → the URL is wrong or your network can't reach the Kanboard host.
-- **`KANBOARD_USERNAME is required`** → you're missing the username for personal mode (or you meant to use app mode — see [Use application mode](../how-to/use-app-mode-for-bots-and-ci.md)).
-
-Fix the issue and re-run the command until you see `selftest passed`. Don't move on until this works — every step that follows depends on it.
-
-## 4. Restart Claude Code
+## 3. Restart Claude Code
 
 Quit and relaunch Claude Code so it picks up your `.mcp.json`. After restart, Claude Code should show **kanboard** in its MCP server list. If it doesn't, check your Claude Code log for the actual error message.
 
-## 5. Create your first task
+## 4. Verify the connection
 
 Open a Claude Code chat in your project and type:
 
@@ -87,7 +59,22 @@ Open a Claude Code chat in your project and type:
 
 Claude should call `list_projects` and return your project list. If you see your projects, **congratulations — the wiring works**.
 
-Now the moment of truth:
+**If the tool answers with an error**, its text starts with a code that names the cause:
+
+| The text starts with | Cause |
+|----------------------|-------|
+| `AUTH_FAILED [getMyProjects]: HTTP 401 …` | The token is wrong, or the username has a typo. |
+| `UPSTREAM_ERROR [getMyProjects]: Network error: …` | The URL is wrong, or your network can't reach the Kanboard host. |
+| `UPSTREAM_ERROR [getMyProjects]: Endpoint not found` | `KANBOARD_URL` reaches a server, but not Kanboard (a wrong path). |
+| `CONFIG_ERROR: KANBOARD_USERNAME is required …` | The username for personal mode is missing (or you meant to use app mode — see [Use application mode](../how-to/use-app-mode-for-bots-and-ci.md)). |
+
+Fix the value in `.mcp.json`, restart Claude Code, and ask again. Don't move on until this works — every step that follows depends on it.
+
+> **From a checkout of this repository** you can run the same check without a client: `npm run selftest` with the three variables set prints `[ok] kanboard server version: …`, `[ok] authenticated as: …`, `[ok] visible projects: …` and `[ok] selftest passed (3 checks)`. The published package has no `selftest` command.
+
+## 5. Create your first task
+
+In the same chat:
 
 > *"Create a task in the first project called 'Try kanboard-mcp tutorial' with priority 2 and put it in the Backlog column."*
 
@@ -107,6 +94,6 @@ You wired your AI editor to your project board. From here on, any prompt that in
 
 - **Want to bulk-import tasks from a doc or email?** → [Turn a document into a backlog](../how-to/turn-document-into-backlog.md)
 - **Working on multiple repos with different boards?** → [Work across multiple projects](../how-to/work-across-multiple-projects.md)
-- **Curious why some tools refuse to run without a confirmation flag?** → see the destructive-tools section in [Authentication modes](../explanation/authentication-modes.md) and the [Tools reference](../reference/tools.md).
+- **Curious why some tools refuse to run without `confirm: true`?** → see [A note on `confirm: true`](../reference/tools.md#a-note-on-confirm-true) in the Tools reference.
 
 If anything in this tutorial felt unclear, please [open an issue](https://github.com/ErnestoCorona/kanboard-mcp/issues) — tutorials should never have rough edges.

@@ -13,6 +13,8 @@ Kanboard MCP supports two authentication modes: **personal** (the default) and *
 | A Slack bot the team uses | **Application** |
 | A long-running shared agent on a server | **Application** |
 | A fork running integration tests against your sandbox | **Application** (cleaner audit log) |
+| A shared server over HTTP, used by several people or an assistant | **Personal**, per request (see [HTTP: credentials per request](#http-credentials-per-request)) |
+| An assistant over HTTP for people who never give it a token | **Delegated**: one ordinary service account, per request on behalf of a person (see [Delegated identity](./delegated-identity.md)) |
 
 If a human can be blamed for what happens, use personal. If no human owns the action, use application.
 
@@ -36,11 +38,11 @@ Everything else — tool names, schemas, response shapes — is identical betwee
 
 Three runtime behaviors depend on the mode:
 
-### `getMe()` at startup — only in personal mode
+### `getMe()` — who the credentials belong to
 
-In personal mode, the server calls `getMe()` once at startup to verify the username/token pair is valid. If `getMe()` fails, the server exits with a structured error. The reason: catching a typo at startup is much better than discovering it later when half the tools have already half-succeeded.
+Over stdio the server asks Kanboard `getMe` once, in the background, right after it starts. The answer is kept for the tools that need the caller's identity: `create_comment` (the author) and `search_tasks` with `assigned_to_me`. **It never stops the server**: a failure is kept and reported by the first of those tools that runs (`AUTH_FAILED` for wrong credentials, the cause's own code for a timeout or another failure). Every other tool reports wrong credentials itself, from Kanboard's HTTP 401. Missing or invalid variables do not stop the server either: since 0.3.5 it starts in degraded mode and answers every tool call with `CONFIG_ERROR`.
 
-In app mode, this check is skipped. There's no "me" to look up — the server is `jsonrpc`, which is a protocol-level construct, not a real user.
+In app mode there is no "me": `jsonrpc` is a protocol-level construct, not a real user. Kanboard refuses `getMe`, `getMyProjects` and `getMyOverdueTasks` to the application token (`ProcedureAuthorization` in Kanboard's source, v1.2.59), so the tools built on them (`create_comment`, `list_projects`, `list_overdue_tasks` with `scope: "mine"`, `search_tasks` with `all_projects` or `assigned_to_me`) answer `FORBIDDEN` in app mode.
 
 ### `KANBOARD_USERNAME` validation
 
@@ -52,7 +54,26 @@ In app mode, `KANBOARD_USERNAME` is **silently ignored**. We chose silence (rath
 
 In personal mode, `list_my_tasks` returns tasks assigned to the named user.
 
-In app mode, `list_my_tasks` returns nothing meaningful — the `jsonrpc` user is never assigned tasks. We don't error; we just return an empty array. The tool is technically callable but practically useless in app mode.
+In app mode, `list_my_tasks` returns nothing meaningful: there is no user behind `me`, and the `jsonrpc` user is never assigned tasks. The tool is technically callable but practically useless in app mode; use `list_tasks` or `search_tasks` instead.
+
+In delegated mode (HTTP), `list_my_tasks` returns the tasks of the person the request is made for, by their user id.
+
+## HTTP: credentials per request
+
+Everything above describes the stdio transport, where one process serves one client and the credentials come from the process environment. The HTTP transport (`--transport http`, from 0.4.0) serves many callers from one process, so it works differently:
+
+- **The server holds no credentials.** `KANBOARD_USERNAME`, `KANBOARD_API_TOKEN` and `KANBOARD_AUTH_MODE` are not read; if they are set, the server warns at start and ignores them.
+- **Every request brings its own.** The caller sends `Authorization: Basic base64(<username>:<api_token>)` — the same pair Kanboard's own JSON-RPC API uses — and the server makes every Kanboard call of that request with it. A request without a well-formed header is refused with `401` before its body is read.
+- **The mode follows the username.** `jsonrpc` means application mode; any other username means personal mode. Because the application token acts as an administrator on every project, a request as `jsonrpc` is refused with `403` unless the operator sets `KANBOARD_MCP_HTTP_ALLOW_APP_MODE=true`. In practice: over HTTP, use personal tokens.
+- **No `getMe()` in advance.** Nothing is checked when the request arrives: `initialize` and `tools/list` make no call to Kanboard. A wrong token shows up at the first tool call as `AUTH_FAILED`.
+- **Nothing is shared between requests.** Each request gets its own Kanboard client and handler, built from its header and thrown away afterwards. The `getMe()` result that `create_comment` uses as the comment author, project lookups and every other cache live for one request only, so one caller never sees another caller's identity or data.
+- **The Kanboard URL is fixed** by the server's `KANBOARD_URL`. A caller cannot redirect its credentials, or anyone else's, to another host.
+
+Authorization stays where it is in stdio mode: Kanboard's ACL for the user in the header decides what each request may see and do (see [The access-control model](./access-control.md)). For defence in depth, `--read-only` removes the write tools altogether.
+
+A third way, for an assistant whose users never give it a token: **delegated mode**. One ordinary Kanboard account (the service account) sends its own credentials and the header `X-Kanboard-On-Behalf-Of-User-Id` with the numeric id of the person it asks for. The server then answers with the read tools only, and only about the projects that person shares with the service account. Off by default; see [Delegated identity](./delegated-identity.md) and the [Delegated mode reference](../reference/delegated-mode.md).
+
+Details: [HTTP transport reference](../reference/http-transport.md#authentication) and [Deploy the HTTP transport](../how-to/deploy-http-transport.md).
 
 ## Why have two modes at all?
 
@@ -68,23 +89,19 @@ This design wasn't accidental. Three forces shaped it:
 
 ### "Can I use both modes from the same server process?"
 
-No. The mode is fixed at startup by `KANBOARD_AUTH_MODE`. If you need both, run **two MCP server instances** with different env blocks, each with its own server name in the client config — see the [multi-instance recipe in Work across multiple projects](../how-to/work-across-multiple-projects.md).
+Over stdio, no. The mode is fixed at startup by `KANBOARD_AUTH_MODE`. (Over HTTP the mode follows each request's username, and application mode is refused unless the operator allows it — see [HTTP: credentials per request](#http-credentials-per-request).) If you need both over stdio, run **two MCP server instances** with different env blocks, each with its own server name in the client config — see the [multi-instance recipe in Work across multiple projects](../how-to/work-across-multiple-projects.md).
 
 ### "Can I impersonate a specific user from app mode?"
 
-Not natively. App mode acts as `jsonrpc`. Some tools (like `create_comment`) accept a `user_id` field, but Kanboard's behavior depends on its own internal rules — usually the comment is still authored by `jsonrpc` regardless of what you pass. If you need a specific human as the author, use a dedicated bot account with its own personal token.
+Not natively. App mode acts as `jsonrpc`. If you need a specific human as the author, use a dedicated bot account with its own personal token. For *reading* as a specific person, the HTTP transport has [delegated mode](./delegated-identity.md): a service account reads on behalf of a person, and sees only what both of them can see.
 
 ### "Why does my CI not need `KANBOARD_USERNAME`?"
 
 Because CI typically runs in app mode, where the username is `jsonrpc` (set internally by the server, not by you). You don't need to think about it.
 
-### "Why does the server `getMe()` at startup in personal mode? Isn't that an extra HTTP call?"
+### "Why does the server call `getMe()` at startup? Isn't that an extra HTTP call?"
 
-It is. We accept the cost because:
-
-- It's one call, once per server lifetime — totally amortized.
-- It catches "wrong token" errors at startup instead of on the first user-facing tool call. The startup error is loud and pre-tool; the late error would surface confusingly inside a tool result.
-- It populates a memoized identity for `list_my_tasks`, which would otherwise need its own lookup.
+It is: one call per server process over stdio, made in the background so that the start never waits for Kanboard. It fills the identity that `create_comment` and `assigned_to_me` need, so they do not each ask again. A failure does not stop the server; it shows up in those tools. (`list_my_tasks` does not use it: it asks Kanboard for `assignee:me`.) Over HTTP nothing is asked in advance: the first tool of a request that needs the identity asks, once per request.
 
 ## Security implications
 

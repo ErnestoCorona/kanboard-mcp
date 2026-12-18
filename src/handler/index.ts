@@ -11,7 +11,15 @@
  * `KanboardHandler`'s ctor fires getMe() in the background — the factory does
  * NOT await it. Failure surfaces only when a tool awaits `handler.getMe()`
  * (e.g. `create_comment`). This avoids startup brittleness in app mode while
- * keeping the typical case latency-free.
+ * keeping the typical case latency-free. The HTTP transport passes
+ * `eagerGetMe: false`: its per-request bundle makes no call until a tool needs
+ * one, so `initialize` and `tools/list` never reach Kanboard.
+ *
+ * ### Per-request options of the HTTP transport
+ * `signal` ends the Kanboard calls of a bundle together with the request it
+ * was built for, `followRedirects: false` refuses a redirect of the Kanboard
+ * endpoint, and `answerLimit` bounds what the answers of Kanboard may cost.
+ * stdio passes none of them, and behaves as before.
  *
  * ### Barrel re-exports
  * Downstream layers (tools, transports) import everything from
@@ -22,7 +30,7 @@ import type { Logger } from "pino";
 import { createLogger } from "../shared/logger.js";
 import type { ConfigError } from "../shared/errors.js";
 import type { KanboardConfig } from "../shared/types.js";
-import { ApiClient } from "./api-client.js";
+import { ApiClient, type AnswerLimit } from "./api-client.js";
 import { KanboardHandler } from "./kanboard.js";
 import { Resolvers } from "./resolvers.js";
 
@@ -30,7 +38,7 @@ import { Resolvers } from "./resolvers.js";
 // Re-exports (barrel) — downstream imports one path for the entire layer
 // ---------------------------------------------------------------------------
 
-export { ApiClient } from "./api-client.js";
+export { ApiClient, type AnswerLimit } from "./api-client.js";
 export { KanboardHandler } from "./kanboard.js";
 export { Resolvers } from "./resolvers.js";
 
@@ -42,7 +50,7 @@ export { Resolvers } from "./resolvers.js";
  * All three components of the handler layer, wired together by `createHandler`.
  *
  * The tool layer (Batch C) destructures this bundle; transports call
- * `createHandler` once per process (stdio) or once per session (http/phase-3).
+ * `createHandler` once per process (stdio) or once per request (http).
  */
 export interface HandlerBundle {
   /** Low-level JSON-RPC transport. */
@@ -57,11 +65,40 @@ export interface HandlerBundle {
 // Factory
 // ---------------------------------------------------------------------------
 
+/** Options of {@link createHandler}. */
+export interface CreateHandlerOptions {
+  /** Logger shared by all three components; default: a new stderr logger. */
+  logger?: Logger;
+  /**
+   * Fire `getMe()` at construction (default `true`, the stdio contract).
+   * `false`: the first `handler.getMe()` makes the call instead.
+   */
+  eagerGetMe?: boolean;
+  /**
+   * Cancels the Kanboard calls of the bundle: once aborted, a pending call
+   * fails, nothing is retried and no further call is sent. Default: none.
+   */
+  signal?: AbortSignal;
+  /**
+   * Whether a redirect of the Kanboard endpoint is followed (default `true`).
+   * `false`: a redirect fails the call with an `UPSTREAM_ERROR`.
+   */
+  followRedirects?: boolean;
+  /**
+   * Bounds the answers of Kanboard: a cap per answer, and a callback that is
+   * offered every byte that arrives (see `AnswerLimit`). An answer above the
+   * cap, or one the callback refuses, fails the call with an `UPSTREAM_ERROR`.
+   * Default: none, an answer of any size is read.
+   */
+  answerLimit?: AnswerLimit;
+}
+
 /**
  * Wire ApiClient → KanboardHandler → Resolvers and return the bundle.
  *
  * @param config - Validated Kanboard connection config (from `loadEnv()`).
- * @param opts   - Optional overrides: currently only `logger` injection.
+ * @param opts   - Optional overrides: `logger` injection, `eagerGetMe`, and the
+ *                 `signal`, `followRedirects` and `answerLimit` of the API client.
  * @returns      - {@link HandlerBundle} — all three components, ready for use.
  *
  * @throws {ConfigError} when config is invalid (delegated to `ApiClient` ctor).
@@ -75,7 +112,7 @@ export interface HandlerBundle {
  */
 export function createHandler(
   config: KanboardConfig,
-  opts?: { logger?: Logger },
+  opts?: CreateHandlerOptions,
 ): HandlerBundle {
   // 1. Build shared logger (injected or default).
   //    Passing `mode` lets the logger tag its output with the auth mode.
@@ -83,11 +120,22 @@ export function createHandler(
 
   // 2. Construct ApiClient.
   //    Throws ConfigError immediately if personal mode is missing username.
-  const apiClient = new ApiClient({ config, logger });
+  const apiClient = new ApiClient({
+    config,
+    logger,
+    ...(opts?.signal === undefined ? {} : { signal: opts.signal }),
+    ...(opts?.followRedirects === undefined ? {} : { followRedirects: opts.followRedirects }),
+    ...(opts?.answerLimit === undefined ? {} : { answerLimit: opts.answerLimit }),
+  });
 
   // 3. Construct KanboardHandler.
-  //    Kicks off getMe() eagerly in the background — does NOT block here.
-  const handler = new KanboardHandler({ apiClient, logger });
+  //    Kicks off getMe() eagerly in the background — does NOT block here —
+  //    unless `eagerGetMe: false` defers it to the first `getMe()`.
+  const handler = new KanboardHandler({
+    apiClient,
+    logger,
+    ...(opts?.eagerGetMe === undefined ? {} : { eagerGetMe: opts.eagerGetMe }),
+  });
 
   // 4. Construct Resolvers (depends on handler for getColumns / getActiveSwimlanes).
   const resolvers = new Resolvers({ handler, logger });

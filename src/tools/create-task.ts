@@ -46,6 +46,8 @@ export type CreateTaskInput = z.infer<typeof CreateTaskInput>;
 export interface ToolDeps {
   handler: KanboardHandler;
   resolvers: Resolvers;
+  /** `false`: no .kanboard.yaml, no project cache; project_id / project_identifier required (HTTP). */
+  localConfig?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -65,8 +67,8 @@ export const createTaskTool = {
   name: "create_task",
   description:
     "Create a new task in a Kanboard project. " +
-    "Project is resolved from explicit project_id or project_identifier, or from .kanboard.yaml. " +
-    "Optional fields (column_id, owner_id, category_id, swimlane_id) fall back to .kanboard.yaml defaults when not provided. " +
+    "Requires project_id or project_identifier (stdio: or .kanboard.yaml). " +
+    "Over stdio, optional fields (column_id, owner_id, category_id, swimlane_id) fall back to .kanboard.yaml defaults when not provided. " +
     "To create many tasks at once use create_tasks_batch; to move the task afterward use move_task_position. " +
     "Returns { task_id, project_id } on success.",
   inputSchema: CreateTaskInput,
@@ -76,6 +78,7 @@ export const createTaskTool = {
     const ctx = await resolveProjectContext(deps.handler, {
       ...(input.project_id !== undefined ? { explicitProjectId: input.project_id } : {}),
       ...(input.project_identifier !== undefined ? { explicitProjectIdentifier: input.project_identifier } : {}),
+      ...(deps.localConfig === false ? { localConfig: false } : {}),
     });
 
     const task_id = await deps.handler.createTask({

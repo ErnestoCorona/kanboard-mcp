@@ -6,12 +6,12 @@
 
 A [Model Context Protocol](https://modelcontextprotocol.io/) server that brings your [Kanboard](https://kanboard.org/) board into Claude Code, Claude Desktop, Cursor, Cline, Zed, and beyond — so your agent can read, plan, and update tasks the same way you would.
 
-**39 typed tools · JSON-RPC batching · Dual authentication · TypeScript strict · 1016 tests**
+**Typed, annotated tools · stdio and HTTP · JSON-RPC batching · Dual authentication · TypeScript strict · 3076 tests**
 
 [![npm version](https://img.shields.io/npm/v/@ernestocorona/kanboard-mcp.svg?color=cb3837&logo=npm)](https://www.npmjs.com/package/@ernestocorona/kanboard-mcp)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
 [![Node.js >=22](https://img.shields.io/badge/node-%3E%3D22-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
-[![Tests](https://img.shields.io/badge/tests-1016%20passing-brightgreen.svg)](#development)
+[![Tests](https://img.shields.io/badge/tests-3076%20passing-brightgreen.svg)](#development)
 [![TypeScript Strict](https://img.shields.io/badge/typescript-strict-3178c6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![MCP Compatible](https://img.shields.io/badge/MCP-compatible-7c3aed)](https://modelcontextprotocol.io/)
 
@@ -46,15 +46,19 @@ The same flow works for every kind of board work — pulling overdue tasks, open
 
 ## Why Kanboard MCP
 
-- **39 typed tools** across 9 groups — full CRUD on projects, columns, swimlanes, tasks, subtasks, comments, attachments, and members. No half-supported entities, no read-only stubs.
+- **Typed tools** across 9 groups — full CRUD on projects, columns, swimlanes, tasks, subtasks, comments, attachments, and members. No half-supported entities, no read-only stubs. Every tool declares MCP annotations (read-only, destructive, idempotent), so clients can tell reads from writes before they call.
+- **Local or shared** — stdio for your own editor, or `--transport http` for one shared server where every request brings its own Kanboard credentials and nothing is shared between requests. See [Run as a shared HTTP server](#run-as-a-shared-http-server).
+- **Read-only mode** — `--read-only` registers only the 13 read tools, for an assistant that must never write.
+- **Delegated mode** — an assistant reads Kanboard for people who never give it a token, through one ordinary service account; each person sees only the projects they share with it, never more than in Kanboard. See [Delegated identity](./docs/explanation/delegated-identity.md).
+- **Read tools built for assistants** — `search_tasks` (Kanboard's search syntax), `list_comments`, names next to every id, tags, counters and absolute URLs in every task result, paging with `total` on every list.
 - **JSON-RPC 2.0 batching** — create up to 100 tasks in one HTTP round-trip. Turn an email, a meeting transcript, or a doc into a sprint backlog in seconds.
 - **Dual authentication** — *personal token* (acts as you, with your Kanboard identity) or *application token* (service identity for CI, bots, and shared agents).
-- **Walk-up project resolver** — drop one `.kanboard.yaml` at your repo root, every tool auto-resolves the project context. Switch repos, your agent switches boards.
+- **Walk-up project resolver** (stdio) — drop one `.kanboard.yaml` at your repo root, every tool auto-resolves the project context. Switch repos, your agent switches boards.
 - **Zero runtime HTTP dependencies** — native Node 22 `fetch`, 4 production deps total. Audit surface is intentionally tiny.
 - **Pino structured logging with automatic secret redaction** — token values never reach stdout, stderr, or any log line, at any log level.
-- **TypeScript strict mode** + **1016 unit tests** across 65 test files. Integration suite gated against accidental writes to non-sandbox projects.
+- **TypeScript strict mode** + **3076 unit tests** across 108 test files. Integration suite gated against accidental writes to non-sandbox projects.
 - **Smart retries for reads only** — idempotent calls retry transparently on transient HTTP failures (429 / 502 / 503 / 504); mutations never retry.
-- **Hard per-request timeouts** — every JSON-RPC call runs under `AbortSignal.timeout()` (default 15 s, configurable via `KANBOARD_TIMEOUT_MS`). Requests cannot hang the agent indefinitely — slow or unresponsive backends surface as a clean `TimeoutError` your agent can recover from.
+- **Hard per-request timeouts** — every JSON-RPC call runs under `AbortSignal.timeout()` (default 15 s, configurable via `KANBOARD_TIMEOUT_MS`). Requests cannot hang the agent indefinitely — slow or unresponsive backends surface as a `TIMEOUT` tool result your agent can recover from.
 - **Debuggable from day one** — speaks plain MCP over stdio, so the [official MCP Inspector](https://github.com/modelcontextprotocol/inspector) works out of the box. Inspect schemas, fire individual tool calls, watch JSON-RPC traffic in a browser UI. See [Debugging with MCP Inspector](./docs/how-to/debug-with-mcp-inspector.md).
 
 ## 60-second quick start
@@ -85,20 +89,21 @@ In Kanboard: **Profile → API → Generate token** (personal mode), or **Settin
 }
 ```
 
-Restart your MCP client. Done — the 39 tools are now available to your agent.
+Restart your MCP client. Done — the tools are now available to your agent.
 
-> **Why `npx`?** It fetches `@ernestocorona/kanboard-mcp` from npm on demand, caches it locally, and runs it as the MCP server. You never run a separate install command, and you always get the latest published version — no upgrade chore, no `$PATH` to manage. This is also why step 3's selftest works without any prior install: `npx` handles the fetch transparently.
+> **Why `npx`?** It fetches `@ernestocorona/kanboard-mcp` from npm on demand, caches it locally, and runs it as the MCP server. You never run a separate install command, and you always get the latest published version — no upgrade chore, no `$PATH` to manage.
 
 ### 3. Verify
 
-```bash
-KANBOARD_URL=https://your-kanboard.example.com \
-KANBOARD_USERNAME=your-login \
-KANBOARD_API_TOKEN=your-token \
-npx @ernestocorona/kanboard-mcp selftest
-```
+Ask your agent: *"Using the kanboard server, list my projects."* It calls `list_projects` and shows your projects. If the tool answers with an error, the text starts with a code that names the cause:
 
-Expected output (exit 0 = ready):
+| Text starts with | Cause |
+|------------------|-------|
+| `AUTH_FAILED` | Wrong token, or a typo in the username |
+| `UPSTREAM_ERROR … Network error` | Wrong `KANBOARD_URL`, or Kanboard unreachable from your machine |
+| `CONFIG_ERROR` | A variable is missing or invalid; the text names it |
+
+The package has no `selftest` command (the binary only takes `--transport` and `--read-only`). From a checkout of this repository, `npm run selftest` checks the same without a client:
 
 ```
 [ok] kanboard server version: 1.x.x
@@ -158,7 +163,37 @@ The published image (`ghcr.io/ernestocorona/kanboard-mcp`) is built for `linux/a
 }
 ```
 
-The `-i` flag is mandatory — MCP needs stdin attached to pipe JSON-RPC frames. `--rm` keeps the container ephemeral. Pin to a specific tag (`:0.3`, `:0.3.2`) in production instead of `:latest`.
+The `-i` flag is mandatory — MCP needs stdin attached to pipe JSON-RPC frames. `--rm` keeps the container ephemeral. Pin to a specific tag (`:0.4`, `:0.4.0`) in production instead of `:latest`.
+
+### Run as a shared HTTP server
+
+From 0.4.0 the same package and image also serve MCP over Streamable HTTP, for a server that several people or an assistant share:
+
+```bash
+KANBOARD_URL=https://your-kanboard.example.com npx -y @ernestocorona/kanboard-mcp --transport http
+```
+
+- The server holds **no Kanboard token**: every request sends `Authorization: Basic base64(<username>:<api_token>)`, and Kanboard's ACL for that user decides what it sees. Use API tokens: Kanboard also accepts an account's password there unless two-factor authentication is on. `KANBOARD_USERNAME`, `KANBOARD_API_TOKEN` and `KANBOARD_AUTH_MODE` are not read.
+- `POST /mcp` (stateless, JSON, one message per request) and `GET /healthz`, matched exactly. Default address `127.0.0.1:3001`.
+- The application user `jsonrpc` is refused unless `KANBOARD_MCP_HTTP_ALLOW_APP_MODE=true`; requests with a browser `Origin` are refused unless allowed; a redirect of the Kanboard endpoint is not followed; `.kanboard.yaml` is not read (pass `project_id` or `project_identifier`) and `attach_file_to_task` is not offered.
+- Bounded for callers without valid credentials and with them: 1 MiB per body, 32 requests in flight (one more gets `503` with `Retry-After: 1`), 24 MiB of Kanboard answers held at the same time, 6 MiB per answer, 4 096 characters per error text. Lists page by default (25 tasks or comments, 100 of anything else).
+- Memory: with the defaults give Node.js a 512 MiB heap (`NODE_OPTIONS=--max-old-space-size=512`) and the container at least 1.25 GiB; a small profile (8 in flight, budget 8 MiB, heap 192 MiB) was measured in 384 MiB. Clients retry a `503` after `Retry-After`.
+- `--read-only` registers only the read tools — the right setting for an assistant.
+- **Delegated mode** (`KANBOARD_MCP_HTTP_DELEGATION=true`, off by default): a listed service account reads on behalf of a person named by `X-Kanboard-On-Behalf-Of-User-Id`, with the read tools only and only in the projects both share.
+- With Docker, append `--transport http` after the image name and set `KANBOARD_MCP_HTTP_HOST=0.0.0.0`; the image's default stays stdio.
+
+| Variable | Default |
+|----------|---------|
+| `KANBOARD_URL` | — (required) |
+| `KANBOARD_MCP_HTTP_HOST` / `KANBOARD_MCP_HTTP_PORT` | `127.0.0.1` / `3001` |
+| `KANBOARD_MCP_HTTP_ALLOWED_ORIGINS` | none |
+| `KANBOARD_MCP_HTTP_ALLOW_APP_MODE` | `false` |
+| `KANBOARD_MCP_HTTP_MAX_IN_FLIGHT` | `32` (1–256) |
+| `KANBOARD_MCP_HTTP_UPSTREAM_BUDGET_MB` | `24` (8–4096) |
+| `KANBOARD_MCP_HTTP_DELEGATION` / `KANBOARD_MCP_HTTP_DELEGATE_USERS` / `KANBOARD_MCP_HTTP_DELEGATION_CACHE_SECONDS` | `false` / none / `60` (0–60) |
+| `KANBOARD_MCP_READ_ONLY`, `KANBOARD_TIMEOUT_MS`, `LOG_LEVEL` | `false`, `15000`, `info` |
+
+Rules and ranges: [Configuration reference](./docs/reference/configuration.md#http-transport-variables). Setup, Docker Compose with a healthcheck, memory sizing, TLS proxy and troubleshooting: [Deploy the HTTP transport](./docs/how-to/deploy-http-transport.md). Exact contract: [HTTP transport reference](./docs/reference/http-transport.md). Delegated mode: [Serve an assistant on behalf of users](./docs/how-to/serve-an-assistant-on-behalf-of-users.md).
 
 ## Compatible MCP clients
 
@@ -175,7 +210,7 @@ MCP is a transport-level standard. The same JSON snippet from the [quick start](
 | **Goose** *(Block)* | `~/.config/goose/profiles.yaml` |
 | **Windsurf** *(Codeium)* | `~/.codeium/windsurf/mcp_config.json` |
 
-> If your editor speaks MCP stdio, this server works in it. If it doesn't speak MCP at all yet (some chat tools still don't), it can't be plugged in until support lands upstream.
+> If your editor speaks MCP over stdio, or over Streamable HTTP to a [shared server](#run-as-a-shared-http-server), this server works in it. If it doesn't speak MCP at all yet (some chat tools still don't), it can't be plugged in until support lands upstream.
 
 ### Application mode (service identity)
 
@@ -197,11 +232,11 @@ For CI pipelines, bots, and shared agents — use Kanboard's protocol-level `jso
 }
 ```
 
-In app mode, `KANBOARD_USERNAME` is not required and is ignored. Comments and tasks created via app mode are authored by the `jsonrpc` system user.
+In app mode, `KANBOARD_USERNAME` is not required and is ignored. Tasks created via app mode are authored by the `jsonrpc` system user. Kanboard refuses its "my" procedures (`getMe`, `getMyProjects`, `getMyOverdueTasks`) to the application token, so `create_comment`, `list_projects` and the other tools that need a user answer `FORBIDDEN` in app mode: see [Use application mode](./docs/how-to/use-app-mode-for-bots-and-ci.md).
 
 ## Project context with `.kanboard.yaml`
 
-Drop a `.kanboard.yaml` at your repo root and every tool that needs a project auto-resolves it. The server walks up from `cwd` (stops at `$HOME` or git root):
+Over stdio, drop a `.kanboard.yaml` at your repo root and every tool that needs a project auto-resolves it (over HTTP the file is not read). The server walks up from `cwd` (stops at `$HOME` or git root):
 
 ```yaml
 # Use exactly one — they are mutually exclusive
@@ -219,7 +254,7 @@ You can still override per call by passing `project_id` explicitly. The file is 
 
 ## Tool catalog
 
-**39 tools across 9 groups.** Each one ships with a strict Zod schema for inputs and outputs — inputs are validated before any HTTP request; outputs are parsed into a stable, type-safe contract regardless of Kanboard's per-version response shape.
+**41 tools, by group: 13 read, 28 write.** The complete, current list — with inputs and whether each tool reads or writes — is in the [Tools reference](./docs/reference/tools.md). Each one ships with a strict Zod schema for inputs and outputs — inputs are validated before any HTTP request; outputs are parsed into a stable, type-safe contract regardless of Kanboard's per-version response shape.
 
 ### Project Management (8 tools)
 
@@ -232,7 +267,7 @@ You can still override per call by passing `project_id` explicitly. The file is 
 | `delete_project` | Permanently delete a project (requires confirmation) | *"Delete the archived Sprint 1 project"* |
 | `add_project_user` | Grant a user access with a role | *"Add Maria as manager to Mobile"* |
 | `remove_project_user` | Revoke a user's access (requires confirmation) | *"Remove John from the Backend project"* |
-| `list_project_users` | List members and their roles | *"Who has access to the Backend project?"* |
+| `list_project_users` | List the members of a project (user id and name) | *"Who has access to the Backend project?"* |
 
 ### Column Management (5 tools)
 
@@ -254,10 +289,11 @@ You can still override per call by passing `project_id` explicitly. The file is 
 | `move_swimlane` | Reorder swimlanes | *"Move Backend Team above Frontend"* |
 | `delete_swimlane` | Remove a swimlane (requires confirmation) | *"Delete the inactive team swimlane"* |
 
-### Task Management (10 tools)
+### Task Management (11 tools)
 
 | Tool | Description | Example Usage |
 |------|-------------|---------------|
+| `search_tasks` | Search with Kanboard's query syntax, in one project or all of yours | *"Which open bugs are due this week?"* |
 | `list_tasks` | List active or closed tasks in a project | *"Show me all open tasks in Mobile"* |
 | `get_task` | Fetch full task details with metadata | *"Show me task #1234"* |
 | `create_task` | Create a single task | *"Create 'Fix login bug' in Backlog"* |
@@ -266,7 +302,7 @@ You can still override per call by passing `project_id` explicitly. The file is 
 | `close_task` | Archive a task off the active board — reversible, not a delete | *"Close task #1234"* |
 | `reopen_task` | Restore a closed task to the active board | *"Reopen task #1234"* |
 | `move_task_position` | Reposition a task within or across columns | *"Move task #1234 to the top of Done"* |
-| `list_my_tasks` | List tasks assigned to the authenticated user | *"What's on my plate?"* |
+| `list_my_tasks` | List open tasks assigned to you in a project | *"What's on my plate?"* |
 | `list_overdue_tasks` | List all tasks past their due date | *"Show me what's overdue"* |
 
 ### Batch Operations (1 tool)
@@ -284,10 +320,11 @@ You can still override per call by passing `project_id` explicitly. The file is 
 | `update_subtask` | Edit a subtask or change its status | *"Mark subtask #56 as done"* |
 | `delete_subtask` | Remove a subtask (requires confirmation) | *"Delete subtask #56"* |
 
-### Comment Management (3 tools)
+### Comment Management (4 tools)
 
 | Tool | Description | Example Usage |
 |------|-------------|---------------|
+| `list_comments` | Read the comments of a task | *"What did the team say on #1234?"* |
 | `create_comment` | Add a comment to a task | *"Comment 'Blocked on design review' on #1234"* |
 | `update_comment` | Edit one of your comments | *"Update my last comment on #1234"* |
 | `delete_comment` | Remove your comment (requires confirmation) | *"Delete my last comment on #1234"* |
@@ -305,7 +342,7 @@ You can still override per call by passing `project_id` explicitly. The file is 
 |------|-------------|---------------|
 | `list_categories` | List task categories defined in a project | *"Show me all task categories"* |
 
-> **Destructive tools** (`delete_*`, `remove_*`) require an explicit `confirmation: true` flag in the input. Without it, the tool refuses and returns a structured error — your agent can't accidentally wipe a project on a typo.
+> **Destructive tools** (`delete_*`, `remove_project_user`) require an explicit `confirm: true` flag in the input. Without it, the tool refuses and returns a structured error — your agent can't accidentally wipe a project on a typo.
 
 ## Configuration
 
@@ -314,13 +351,17 @@ You can still override per call by passing `project_id` explicitly. The file is 
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
 | `KANBOARD_URL` | Yes | — | Base URL of your Kanboard instance, e.g. `https://kanboard.example.com` |
-| `KANBOARD_API_TOKEN` | Yes | — | API token (personal or application, depending on auth mode) |
-| `KANBOARD_AUTH_MODE` | No | `personal` | `personal` (acts as a Kanboard user) or `app` (service identity) |
-| `KANBOARD_USERNAME` | personal mode only | — | Your Kanboard login username |
+| `KANBOARD_API_TOKEN` | stdio | — | API token (personal or application, depending on auth mode). Not read over HTTP. |
+| `KANBOARD_AUTH_MODE` | No | `personal` | `personal` (acts as a Kanboard user) or `app` (service identity). Not read over HTTP. |
+| `KANBOARD_USERNAME` | stdio, personal mode | — | Your Kanboard login username. Not read over HTTP. |
 | `KANBOARD_TIMEOUT_MS` | No | `15000` | Per-request HTTP timeout in milliseconds |
 | `LOG_LEVEL` | No | `info` | Pino log level: `trace`, `debug`, `info`, `warn`, `error`, `fatal` |
+| `KANBOARD_MCP_TRANSPORT` | No | `stdio` | `stdio` or `http` (`--transport` wins) |
+| `KANBOARD_MCP_READ_ONLY` | No | `false` | `true` registers only the read tools (`--read-only` wins) |
 
-Required variables are validated at startup. Missing or invalid values cause an immediate non-zero exit before any tool is registered or any network call is made.
+The HTTP transport has nine more (`KANBOARD_MCP_HTTP_*`, [listed above](#run-as-a-shared-http-server)); every variable with its rules: [Configuration reference](./docs/reference/configuration.md).
+
+When are they checked? Over **stdio** a missing or invalid credential variable does not stop the server: it starts in degraded mode, `tools/list` works, and every tool call answers `CONFIG_ERROR` with the reason until the environment is fixed. The same holds for an empty or unknown `LOG_LEVEL`. An invalid `KANBOARD_MCP_READ_ONLY` or `KANBOARD_MCP_TRANSPORT` stops it. Over **HTTP** every variable is checked before the port opens, and any invalid value stops the start with a message that names it; an empty one counts as not set. Neither transport checks the token at start: a wrong one shows up at the first tool call as `AUTH_FAILED`.
 
 ### `.kanboard.yaml` schema
 
@@ -342,21 +383,23 @@ default_category_id: 3
 
 Defaults are designed to fail safe:
 
-- **Access control is Kanboard's job** — each user runs the server with their own personal token; every tool call is authorized against Kanboard's existing project ACL. There is no parallel permission system to maintain or drift out of sync — if a user cannot see a project in Kanboard's UI, the MCP cannot see it either. Application mode is reserved for service identities (CI pipelines, bots, shared agents). See [The access-control model](./docs/explanation/access-control.md).
+- **Access control is Kanboard's job** — each user runs the server with their own personal token, or sends it with each HTTP request; every tool call is authorized against Kanboard's existing project ACL. There is no parallel permission system to maintain or drift out of sync — if a user cannot see a project in Kanboard's UI, the MCP cannot see it either. Application mode is reserved for service identities (CI pipelines, bots, shared agents). See [The access-control model](./docs/explanation/access-control.md).
 - **Token storage** — keep `KANBOARD_API_TOKEN` in `.env` (gitignored) or in your MCP client's `env` block. Never paste a token into chat or commit one to a repository.
 - **Automatic redaction** — the Pino logger redacts `apiToken`, `req.headers.authorization`, `*.token`, `*.secret`, and `credentials.apiToken` from every log line at every log level. Token values never appear verbatim in any output.
 - **Stdout reserved for MCP** — all logging goes to stderr exclusively. Stdout is the MCP protocol channel — no leaks possible there.
-- **Destructive tools require confirmation** — every `delete_*` and `remove_*` tool refuses to run unless the caller passes `confirmation: true`. This is enforced at the schema layer, not at runtime.
+- **Destructive tools require confirmation** — every `delete_*` tool and `remove_project_user` refuses to run unless the caller passes `confirm: true`. This is enforced at the schema layer, not at runtime.
 - **Integration test gating** — integration tests refuse to run unless `RUN_INTEGRATION=1` and `KANBOARD_TEST_PROJECT_ID` are set, AND the target project name contains `"sandbox"` or `"test"`. The suite aborts before any write request if these conditions aren't met.
-- **Auth errors fail loud** — if `getMe()` fails at startup (wrong personal token), the server exits — it never falls back silently to a default identity.
-- **Token rotation** — rotate your Kanboard API token regularly. The server picks up the new token on next start; no in-memory cache to invalidate.
+- **Auth errors are never silent** — a wrong or revoked token fails the tool call with `AUTH_FAILED`; the server never falls back to another identity.
+- **HTTP transport without server credentials** — over `--transport http` the server holds no token: each request sends its own, nothing is shared between requests, the Kanboard URL is fixed by the server and its redirects are not followed, the admin-equivalent application user is refused by default, browser `Origin`s are refused unless allowed, and what a caller can make the server hold is bounded. See the [HTTP transport reference](./docs/reference/http-transport.md).
+- **Delegated mode only narrows** — a service account that reads on behalf of a person gets the read tools only, answers only about the projects both share, answers "not found" for everything else, and fails closed when Kanboard cannot say which projects those are. A listed service account is refused without the header. See [Delegated identity](./docs/explanation/delegated-identity.md).
+- **Token rotation** — rotate your Kanboard API token regularly. Over stdio the server picks up the new token on next start; over HTTP the next request carries it. No in-memory cache to invalidate.
 
 For vulnerability disclosure, see [SECURITY.md](./SECURITY.md).
 
 ## Roadmap
 
-- **v0.3.x** *(current)* — full CRUD across all entities; destructive tools behind `confirmation` flag; 1016 tests; production-ready stdio transport; official multi-arch Docker image on GHCR.
-- **v0.4** — HTTP/SSE transport for team deployments; multi-tenant per-user authentication via headers.
+- **v0.3.x** — full CRUD across all entities; destructive tools behind the `confirm` flag; production-ready stdio transport; official multi-arch Docker image on GHCR.
+- **v0.4** *(current)* — HTTP transport for team deployments (stateless Streamable HTTP, per-request credentials, bounded memory); read-only mode; delegated mode for assistants; read tools for assistants (`search_tasks`, `list_comments`, names, tags and paging in every result); MCP annotations and stable error codes on every tool.
 - **v0.5** — webhooks support; IMAP inbox watcher (email-to-task ingestion); webhook-driven notifications back to Kanboard.
 
 ## Development
@@ -369,7 +412,7 @@ npm install
 npm run typecheck       # tsc --noEmit (TypeScript strict mode)
 npm run lint            # ESLint flat config
 npm run lint:fix        # ESLint with auto-fix
-npm run test            # 1016 unit tests, no network (default for `npm test`)
+npm run test            # 3076 unit tests, no network (default for `npm test`)
 npm run test:int        # integration tests (requires .env + RUN_INTEGRATION=1)
 npm run build           # tsup ESM bundle → dist/
 npm run dev             # tsup watch mode
@@ -403,7 +446,7 @@ npx @modelcontextprotocol/inspector -- npx -y @ernestocorona/kanboard-mcp
 
 The `--` is required — the Inspector CLI consumes flags like `-e` and `-y` for its own use, so we tell it explicitly that everything after `--` belongs to the spawned MCP server command.
 
-The Inspector opens a local UI (default `http://127.0.0.1:6274`) with all 39 tools under the **Tools** tab, each one carrying its full Zod-derived schema. See the [full how-to](./docs/how-to/debug-with-mcp-inspector.md) for environment passthrough, app-mode setup, and common gotchas.
+The Inspector opens a local UI (default `http://127.0.0.1:6274`) with every tool under the **Tools** tab, each one carrying its full Zod-derived schema. See the [full how-to](./docs/how-to/debug-with-mcp-inspector.md) for environment passthrough, app-mode setup, and common gotchas.
 
 ### Pre-commit
 
@@ -418,7 +461,7 @@ The repo uses [husky](https://typicode.github.io/husky/) + [gitleaks](https://gi
 This is a pre-existing `tsx` / `npm` behaviour, not specific to kanboard-mcp. Workarounds:
 
 - Re-run `scripts/preflight.sh` two or three times before `npm publish` and confirm a clean run each time.
-- Or check the selftest output explicitly for the `selftest pass` line on stderr before trusting the exit code.
+- Or check the selftest output explicitly for the `[ok] selftest passed` line on stderr before trusting the exit code.
 
 If you need a hard guarantee, run `npx tsx src/cli/selftest.ts` directly (without the npm wrapper) — that path tends to propagate exit codes more reliably.
 

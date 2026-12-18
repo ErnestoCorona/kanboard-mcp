@@ -294,3 +294,33 @@ describe("runStdio — degraded mode banner", () => {
     expect(mockServer.connect).toHaveBeenCalledOnce();
   });
 });
+
+// ---------------------------------------------------------------------------
+// runStdio — read-only mode in the banner (KANBOARD_MCP_READ_ONLY / --read-only)
+// ---------------------------------------------------------------------------
+
+describe("runStdio — read-only banner field", () => {
+  function bannerContext(): Record<string, unknown> | undefined {
+    const call = mockLogger.info.mock.calls.find(
+      (c) => typeof c[1] === "string" && c[1].includes("starting stdio transport"),
+    );
+    return call?.[0] as Record<string, unknown> | undefined;
+  }
+
+  it("adds no read_only field by default (banner unchanged)", async () => {
+    mockBootstrap.mockReturnValue({ ...mockBootstrap(PERSONAL_ENV), readOnly: false });
+
+    await runStdio(PERSONAL_ENV);
+
+    expect(bannerContext()).toBeDefined();
+    expect(bannerContext()).not.toHaveProperty("read_only");
+  });
+
+  it("reports read_only: true when only the read tools are registered", async () => {
+    mockBootstrap.mockReturnValue({ ...mockBootstrap(PERSONAL_ENV), readOnly: true });
+
+    await runStdio(PERSONAL_ENV);
+
+    expect(bannerContext()).toMatchObject({ read_only: true });
+  });
+});

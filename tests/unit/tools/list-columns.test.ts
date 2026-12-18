@@ -73,7 +73,9 @@ describe("list_columns", () => {
     const result = await listColumnsTool.handler({ project_id: 5 }, built.deps);
 
     expect(built.getColumnsMock).toHaveBeenCalledWith(5);
-    expect(result.structuredContent).toEqual({ columns: [FAKE_COLUMN] });
+    // Previous key holds; v0.4.0 adds the paging fields (S19).
+    // stdio deps (no pageByDefault): the whole list, limit null (S26, L11).
+    expect(result.structuredContent).toEqual({ columns: [FAKE_COLUMN], total: 1, limit: null, offset: 0 });
     expect(result.content[0].type).toBe("text");
   });
 
@@ -101,7 +103,7 @@ describe("list_columns", () => {
     built.getColumnsMock.mockResolvedValue([]);
 
     const result = await listColumnsTool.handler({ project_id: 5 }, built.deps);
-    expect(result.structuredContent).toEqual({ columns: [] });
+    expect(result.structuredContent).toEqual({ columns: [], total: 0, limit: null, offset: 0 });
   });
 
   // ── Input validation ──────────────────────────────────────────────────

@@ -1,31 +1,91 @@
 # Configuration reference
 
-Every knob the Kanboard MCP server exposes — environment variables, `.kanboard.yaml` fields, defaults, and validation rules.
+Every knob the Kanboard MCP server exposes — command-line arguments, environment variables, `.kanboard.yaml` fields, defaults, and validation rules.
 
 ---
 
+## Command-line arguments
+
+| Argument | Default | Description |
+|----------|---------|-------------|
+| `--transport <stdio\|http>` (or `--transport=<stdio\|http>`) | `stdio` | Transport to start. Overrides `KANBOARD_MCP_TRANSPORT`. Any other value exits with code 1. |
+| `--read-only` | off | Register only the read tools. Same as `KANBOARD_MCP_READ_ONLY=true`, and wins over it. |
+
+An unknown argument is ignored with a warning on stderr for stdio (as in 0.3.6), and refused with exit code 1 for HTTP. Details: [HTTP transport reference](./http-transport.md#command-line-arguments).
+
 ## Environment variables
 
-| Variable | Required | Default | Validation | Description |
-|----------|----------|---------|------------|-------------|
-| `KANBOARD_URL` | Yes | — | Valid `http://` or `https://` URL (HTTPS strongly recommended for non-local deployments) | Base URL of your Kanboard instance |
-| `KANBOARD_API_TOKEN` | Yes | — | 40-character hex string, non-empty | API token (personal or application, per `KANBOARD_AUTH_MODE`) |
-| `KANBOARD_AUTH_MODE` | No | `personal` | `personal` or `app` | Authentication mode — see [Authentication modes](../explanation/authentication-modes.md) |
-| `KANBOARD_USERNAME` | Personal mode only | — | Non-empty string | Your Kanboard login username; ignored in app mode |
-| `KANBOARD_TIMEOUT_MS` | No | `15000` | Integer ≥ 1000 | Per-request HTTP timeout in milliseconds |
-| `LOG_LEVEL` | No | `info` | One of `trace`, `debug`, `info`, `warn`, `error`, `fatal` | Pino log level |
-| `RUN_INTEGRATION` | No | unset | Must equal `1` | Gate flag for the integration test suite |
-| `KANBOARD_TEST_PROJECT_ID` | Integration tests only | — | Positive integer | Sandbox project id for integration tests; required to be a project whose name contains `sandbox` or `test` |
+### Which transport reads what
 
-**Validation timing:** required variables are validated **at startup, before any tool registration or any network call**. A missing or invalid value causes an immediate non-zero exit with a structured error written to stderr.
+| Variable | stdio | HTTP |
+|----------|-------|------|
+| `KANBOARD_URL` | required | required |
+| `KANBOARD_API_TOKEN`, `KANBOARD_USERNAME`, `KANBOARD_AUTH_MODE` | read | **not read** (a warning at start names those that are set) |
+| `KANBOARD_MCP_TRANSPORT`, `KANBOARD_MCP_READ_ONLY`, `KANBOARD_TIMEOUT_MS`, `LOG_LEVEL` | read | read |
+| `KANBOARD_MCP_HTTP_*` (nine variables) | not read | read |
 
-**Token redaction:** `KANBOARD_API_TOKEN` is automatically redacted from every log line by Pino (see [Retry and redaction](../explanation/retry-and-redaction.md)). It will not appear in `info`, `debug`, `trace`, error stack traces, or any other output channel.
+Variables that only the integration tests read are listed [at the end](#integration-test-variables).
+
+### Both transports
+
+| Variable | Default | Valid values | Description |
+|----------|---------|--------------|-------------|
+| `KANBOARD_URL` | — (required) | An `http://` or `https://` URL; HTTPS for anything beyond a local machine. Over HTTP also without credentials, query or fragment (a path prefix is allowed). Trailing slashes are stripped. | Base URL of your Kanboard instance |
+| `KANBOARD_MCP_TRANSPORT` | `stdio` | `stdio` or `http`; empty counts as `stdio`. Anything else exits with code 1. | Transport to start; `--transport` wins |
+| `KANBOARD_MCP_READ_ONLY` | `false` | Exactly `true` or `false`; empty counts as `false`. Anything else stops the start, in both transports. | Register only the tools annotated `readOnlyHint: true`; `--read-only` wins |
+| `KANBOARD_TIMEOUT_MS` | `15000` | Positive integer; empty counts as unset | Timeout of each Kanboard call, in milliseconds |
+| `LOG_LEVEL` | `info` | `trace`, `debug`, `info`, `warn`, `error` or `fatal`. Over HTTP empty counts as unset, and any other value stops the start; over stdio an empty or other value starts the server in degraded mode (see [Validation timing](#validation-timing)). | Pino log level. Over HTTP, `debug` and `trace` log details of every caller's Kanboard calls; the server warns about it at start. |
+
+### stdio only
+
+| Variable | Default | Valid values | Description |
+|----------|---------|--------------|-------------|
+| `KANBOARD_API_TOKEN` | — (required) | At least 16 characters after trimming | API token: a user's personal token, or the application token in app mode |
+| `KANBOARD_AUTH_MODE` | `personal` | `personal` or `app`. Empty is invalid. | [Authentication mode](../explanation/authentication-modes.md) |
+| `KANBOARD_USERNAME` | — (required in personal mode) | Non-empty after trimming | Your Kanboard login. Ignored in app mode (with a warning when set). |
+
+### HTTP transport variables
+
+Read only when the server runs with `--transport http` (or `KANBOARD_MCP_TRANSPORT=http`). An empty variable counts as not set.
+
+| Variable | Default | Valid values | Description |
+|----------|---------|--------------|-------------|
+| `KANBOARD_MCP_HTTP_HOST` | `127.0.0.1` | Any address or host name | Address to bind. Set `0.0.0.0` in a container. |
+| `KANBOARD_MCP_HTTP_PORT` | `3001` | Integer from 1 to 65535 | TCP port |
+| `KANBOARD_MCP_HTTP_ALLOWED_ORIGINS` | none | Comma-separated `scheme://host[:port]`, lower case, no path, no trailing slash | `Origin` values that are not refused with `403`. It sends no CORS headers. |
+| `KANBOARD_MCP_HTTP_ALLOW_APP_MODE` | `false` | Exactly `true` or `false` | Accept requests as Kanboard's application API user `jsonrpc` (administrator rights). Refused with `403` by default. |
+| `KANBOARD_MCP_HTTP_MAX_IN_FLIGHT` | `32` | Integer from 1 to 256, written plainly (no sign, blank, unit or leading zero) | Requests to `/mcp` served at the same time; one more answers `503` with `Retry-After: 1`. |
+| `KANBOARD_MCP_HTTP_UPSTREAM_BUDGET_MB` | `24` | Integer from 8 to 4096, written plainly | MiB of Kanboard answers that the requests in flight may hold together; one answer may have a quarter of it (6 MiB with the default). |
+| `KANBOARD_MCP_HTTP_DELEGATION` | `false` | Exactly `true` or `false` | Turn on [delegated mode](./delegated-mode.md) |
+| `KANBOARD_MCP_HTTP_DELEGATE_USERS` | none | Comma-separated Kanboard usernames, each written exactly as Kanboard does (blanks around a name are trimmed). Required when delegation is on. Never `jsonrpc`, also while delegation is off. While it is on, no two names, and no name and `jsonrpc`, may differ only in case, accents, trailing blanks or invisible format characters. | Service accounts that may send requests on behalf of a person |
+| `KANBOARD_MCP_HTTP_DELEGATION_CACHE_SECONDS` | `60` | Integer from 0 to 60; `0` turns the cache off | How long a person's projects are remembered in delegated mode |
+
+- What `KANBOARD_MCP_HTTP_MAX_IN_FLIGHT` and `KANBOARD_MCP_HTTP_UPSTREAM_BUDGET_MB` cost in memory: [Deploy the HTTP transport, Size the memory](../how-to/deploy-http-transport.md#size-the-memory).
+- The full contract of the HTTP transport: [HTTP transport reference](./http-transport.md); of delegated mode: [Delegated mode reference](./delegated-mode.md).
+
+### Validation timing
+
+- **stdio:** the variables are read at startup. If `KANBOARD_URL`, `KANBOARD_API_TOKEN`, `KANBOARD_AUTH_MODE`, `KANBOARD_USERNAME` or `KANBOARD_TIMEOUT_MS` is missing or invalid, the server still starts, in *degraded mode* (since 0.3.5): `initialize` and `tools/list` work, and every tool call fails with `CONFIG_ERROR` and the reason until the environment is fixed. So does an empty or unknown `LOG_LEVEL`: the server starts at level `info`, and every tool call answers `CONFIG_ERROR: LOG_LEVEL has an invalid value: "<value>". Valid values are: "trace", "debug", "info", "warn", "error", "fatal".` Two exceptions stop the start instead: an invalid `KANBOARD_MCP_READ_ONLY` (a typo must never leave the write tools on) and an invalid `KANBOARD_MCP_TRANSPORT`.
+- **HTTP:** every variable is validated at startup, before the port is opened. Any invalid value stops the start with exit code 1 and `[kanboard-mcp] fatal: Environment configuration is invalid:` followed by one line per failing variable, never its value (for `LOG_LEVEL`: `• LOG_LEVEL: LOG_LEVEL must be one of "trace", "debug", "info", "warn", "error", "fatal"`). An empty optional variable counts as not set.
+- Neither transport checks the credentials at start: a wrong token shows up at the first tool call as `AUTH_FAILED`.
+
+**Token redaction:** `KANBOARD_API_TOKEN` is automatically redacted from every log line by Pino (see [Retry and redaction](../explanation/retry-and-redaction.md)). It will not appear in `info`, `debug`, `trace`, error stack traces, or any other output channel. Over HTTP the `Authorization` header is never passed to the logger, and the access log names the caller by username only.
+
+### Integration test variables
+
+| Variable | Valid values | Description |
+|----------|--------------|-------------|
+| `RUN_INTEGRATION` | Must equal `1` | Gate flag for the integration test suites |
+| `KANBOARD_TEST_PROJECT_ID` | Positive integer | Sandbox project for the integration tests; its name must contain `sandbox` or `test` |
+| `KANBOARD_TEST_DELEGATION_USERNAME`, `KANBOARD_TEST_DELEGATION_API_TOKEN` | The service account and its token | Turn on the delegated-mode suite (`tests/integration/delegation.int.test.ts`); its other `KANBOARD_TEST_DELEGATION_*` variables are listed at the top of that file. See [Serve an assistant on behalf of users](../how-to/serve-an-assistant-on-behalf-of-users.md#check-against-your-kanboard-before-go-live). |
 
 ---
 
 ## `.kanboard.yaml`
 
 A per-repo configuration file that the server walks up from `cwd` to find. See [Work across multiple projects](../how-to/work-across-multiple-projects.md) for the resolution rules.
+
+**stdio only.** Over HTTP the file is not read: tools that work on a project need `project_id` or `project_identifier` in their arguments.
 
 ### Schema
 

@@ -4,7 +4,10 @@
  * Imports all Kanboard tool objects, re-exports them individually,
  * and exposes:
  *   - `allTools`       — ordered, read-only array of every tool definition
- *   - `registerTools`  — mounts all tools on an `McpServer` instance
+ *   - `registerTools`  — mounts the tools on an `McpServer` instance, with their
+ *                        `title` + `annotations` (src/tools/annotations.ts), and
+ *                        turns every tool failure into an `isError` result with
+ *                        a stable error code (`toToolErrorResult`)
  *
  * Call `registerTools` once during server bootstrap after constructing the
  * handler bundle via `createHandler(config)`.
@@ -29,6 +32,9 @@ import type pino from "pino";
 
 import type { KanboardHandler } from "../handler/kanboard.js";
 import type { Resolvers } from "../handler/resolvers.js";
+import { toToolErrorResult } from "../shared/errors.js";
+import { LOCAL_FILE_TOOLS, TOOL_ANNOTATIONS } from "./annotations.js";
+import type { KanboardToolAnnotations } from "./annotations.js";
 
 // ---------------------------------------------------------------------------
 // Tool imports (alphabetical by tool name for stability)
@@ -55,6 +61,7 @@ import { getProjectTool } from "./get-project.js";
 import { getTaskTool } from "./get-task.js";
 import { listCategoriesTool } from "./list-categories.js";
 import { listColumnsTool } from "./list-columns.js";
+import { listCommentsTool } from "./list-comments.js";
 import { listMyTasksTool } from "./list-my-tasks.js";
 import { listOverdueTasksTool } from "./list-overdue-tasks.js";
 import { listProjectsTool } from "./list-projects.js";
@@ -67,6 +74,7 @@ import { moveSwimlaneTool } from "./move-swimlane.js";
 import { moveTaskPositionTool } from "./move-task-position.js";
 import { removeProjectUserTool } from "./remove-project-user.js";
 import { reopenTaskTool } from "./reopen-task.js";
+import { searchTasksTool } from "./search-tasks.js";
 import { updateColumnTool } from "./update-column.js";
 import { updateCommentTool } from "./update-comment.js";
 import { updateProjectTool } from "./update-project.js";
@@ -99,6 +107,7 @@ export { getProjectTool } from "./get-project.js";
 export { getTaskTool } from "./get-task.js";
 export { listCategoriesTool } from "./list-categories.js";
 export { listColumnsTool } from "./list-columns.js";
+export { listCommentsTool } from "./list-comments.js";
 export { listMyTasksTool } from "./list-my-tasks.js";
 export { listOverdueTasksTool } from "./list-overdue-tasks.js";
 export { listProjectsTool } from "./list-projects.js";
@@ -111,6 +120,7 @@ export { moveSwimlaneTool } from "./move-swimlane.js";
 export { moveTaskPositionTool } from "./move-task-position.js";
 export { removeProjectUserTool } from "./remove-project-user.js";
 export { reopenTaskTool } from "./reopen-task.js";
+export { searchTasksTool } from "./search-tasks.js";
 export { updateColumnTool } from "./update-column.js";
 export { updateCommentTool } from "./update-comment.js";
 export { updateProjectTool } from "./update-project.js";
@@ -126,11 +136,47 @@ export { updateTaskTool } from "./update-task.js";
  * Runtime dependencies required by every tool handler.
  *
  * `logger` is optional; tools that need logging should accept it defensively.
+ *
+ * `localConfig` (default `true`): `false` makes every tool that resolves a
+ * project skip the local `.kanboard.yaml` and the process-wide project cache and
+ * require project_id or project_identifier (HTTP transport, spec S12).
+ *
+ * `pageByDefault` (default unset): `true` makes every list tool called without
+ * `limit` return its default page (25 tasks / comments, 100 of anything else;
+ * HTTP transport, spec S19). Unset, such a call returns the whole list from
+ * `offset` with `limit: null`, as 0.3.6 did (stdio, spec S26, decision L11).
+ *
+ * `actingUserId` (default unset): the Kanboard user id of the person a
+ * delegated request is made for (HTTP "on behalf of", spec S31 and S46). When
+ * it is set, "me" is that person and never the account whose credentials reach
+ * Kanboard: `list_my_tasks` searches by this id, and `search_tasks` refuses
+ * `me` in a query and applies `assigned_to_me` by this id. The handler of such
+ * a request is the delegated one (`src/delegation/`), which enforces what the
+ * person may read; this field only tells the tools who "me" is.
  */
 export interface ToolDeps {
   handler: KanboardHandler;
   resolvers: Resolvers;
   logger?: pino.Logger;
+  localConfig?: boolean;
+  pageByDefault?: boolean;
+  actingUserId?: number;
+}
+
+/**
+ * Which tools `registerTools` mounts.
+ */
+export interface RegisterToolsOptions {
+  /**
+   * Register the tools that read or write a path on the server's disk
+   * (`LOCAL_FILE_TOOLS`). Default `true`; the HTTP transport passes `false` (S13).
+   */
+  localFiles?: boolean;
+  /**
+   * Register only the tools whose annotations declare `readOnlyHint: true`.
+   * Default `false` (S14).
+   */
+  readOnly?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -155,7 +201,7 @@ export interface ToolDef {
 // ---------------------------------------------------------------------------
 
 /**
- * All 39 Kanboard MCP tools in alphabetical order.
+ * All 41 Kanboard MCP tools in alphabetical order.
  *
  * Order is fixed so that any slice/comparison in tests and transports is
  * deterministic across environments.
@@ -182,6 +228,7 @@ export const allTools: readonly ToolDef[] = [
   getTaskTool,
   listCategoriesTool,
   listColumnsTool,
+  listCommentsTool,
   listMyTasksTool,
   listOverdueTasksTool,
   listProjectsTool,
@@ -194,6 +241,7 @@ export const allTools: readonly ToolDef[] = [
   moveTaskPositionTool,
   removeProjectUserTool,
   reopenTaskTool,
+  searchTasksTool,
   updateColumnTool,
   updateCommentTool,
   updateProjectTool,
@@ -207,31 +255,80 @@ export const allTools: readonly ToolDef[] = [
 // ---------------------------------------------------------------------------
 
 /**
- * Register all Kanboard tools on a given `McpServer` instance.
+ * Register the Kanboard tools on a given `McpServer` instance.
  *
- * Each tool is attached via `server.registerTool(name, config, callback)`.
+ * Each tool is attached via `server.registerTool(name, config, callback)` with
+ * its `title` and `annotations` from `TOOL_ANNOTATIONS`. Every tool in
+ * `allTools` must have an entry there: a missing one throws before any tool is
+ * registered.
+ *
  * The SDK validates incoming input against the tool's Zod `inputSchema`
  * before the callback is invoked, so the tool handler receives already-parsed
  * args — but we pass the raw record through `tool.handler(args, deps)` which
  * re-validates internally for belt-and-suspenders safety.
  *
+ * A tool that throws does not reach the SDK's generic error text: the callback
+ * returns `toToolErrorResult(err)` (`isError: true`, text `<CODE> [<method>]:
+ * <message>`, codes in `docs/reference/errors.md`). Unexpected errors become a
+ * generic `INTERNAL_ERROR` and are logged through `deps.logger`.
+ *
  * @param server - The `McpServer` instance to register tools on.
- * @param deps   - Shared tool dependencies (handler, resolvers, optional logger).
+ * @param deps   - Shared tool dependencies (handler, resolvers, optional logger, localConfig, actingUserId).
+ * @param opts   - Which tools to register (see {@link RegisterToolsOptions}).
+ * @throws {Error} when a tool has no entry in `TOOL_ANNOTATIONS`.
  */
-export function registerTools(server: McpServer, deps: ToolDeps): void {
-  for (const tool of allTools) {
+export function registerTools(
+  server: McpServer,
+  deps: ToolDeps,
+  opts: RegisterToolsOptions = {},
+): void {
+  const localFiles = opts.localFiles ?? true;
+  const readOnly = opts.readOnly ?? false;
+
+  // Check every tool first so a missing annotation never leaves a half-registered server.
+  const annotated = allTools.map((tool): { tool: ToolDef; annotations: KanboardToolAnnotations } => {
+    const annotations = TOOL_ANNOTATIONS[tool.name];
+    if (annotations === undefined) {
+      throw new Error(
+        `Tool "${tool.name}" has no entry in TOOL_ANNOTATIONS (src/tools/annotations.ts); ` +
+          `every tool must declare its MCP annotations.`,
+      );
+    }
+    return { tool, annotations };
+  });
+
+  for (const { tool, annotations } of annotated) {
+    if (!localFiles && LOCAL_FILE_TOOLS.has(tool.name)) continue;
+    if (readOnly && annotations.readOnlyHint !== true) continue;
+
     // Cast: each tool handler returns a `{ content, structuredContent }` object
     // that satisfies `CallToolResult`. We use `unknown` in `ToolDef.handler` to
     // keep the per-tool return types encapsulated, so we cast here at the
     // registration boundary where the MCP SDK takes ownership.
-    const cb = ((args: Record<string, unknown>) =>
-      tool.handler(args, deps)) as unknown as ToolCallback;
+    const cb = (async (args: Record<string, unknown>): Promise<unknown> => {
+      try {
+        return await tool.handler(args, deps);
+      } catch (err) {
+        return toToolErrorResult(err, (unexpected) => {
+          deps.logger?.error(
+            {
+              tool: tool.name,
+              errName: unexpected instanceof Error ? unexpected.name : typeof unexpected,
+              errMessage: unexpected instanceof Error ? unexpected.message : undefined,
+            },
+            "tool failed with an unexpected error",
+          );
+        });
+      }
+    }) as unknown as ToolCallback;
 
     server.registerTool(
       tool.name,
       {
+        title: annotations.title,
         description: tool.description,
         inputSchema: tool.inputSchema,
+        annotations,
       },
       cb,
     );

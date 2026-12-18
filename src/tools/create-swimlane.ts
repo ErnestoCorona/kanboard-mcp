@@ -43,6 +43,8 @@ export type CreateSwimlaneInput = z.infer<typeof CreateSwimlaneInput>;
 export interface ToolDeps {
   handler: KanboardHandler;
   resolvers: Resolvers;
+  /** `false`: no .kanboard.yaml, no project cache; project_id / project_identifier required (HTTP). */
+  localConfig?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -62,7 +64,7 @@ export const createSwimlaneTool = {
   name: "create_swimlane",
   description:
     "Add a swimlane to a Kanboard project. " +
-    "Project resolved from explicit project_id/project_identifier or .kanboard.yaml. " +
+    "Requires project_id or project_identifier (stdio: or .kanboard.yaml). " +
     "To reorder it use move_swimlane, to rename it use update_swimlane, to remove it use delete_swimlane. " +
     "Returns { swimlane_id } on success.",
   inputSchema: CreateSwimlaneInput,
@@ -83,6 +85,7 @@ export const createSwimlaneTool = {
       ...(input.project_identifier !== undefined
         ? { explicitProjectIdentifier: input.project_identifier }
         : {}),
+      ...(deps.localConfig === false ? { localConfig: false } : {}),
     });
 
     const projectId = ctx.projectId;
