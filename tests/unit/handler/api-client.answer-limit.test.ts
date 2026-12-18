@@ -11,7 +11,7 @@
  */
 
 import { describe, it, expect, vi } from "vitest";
-import { ApiClient, type AnswerLimit } from "../../../src/handler/api-client.js";
+import { ApiClient, isAnswerTooLarge, type AnswerLimit } from "../../../src/handler/api-client.js";
 import { AuthError, KanboardApiError, TimeoutError } from "../../../src/shared/errors.js";
 import { createLogger } from "../../../src/shared/logger.js";
 
@@ -358,19 +358,29 @@ describe("answerLimit: an answer that cannot be used", () => {
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 
-  it("that breaks off while it is read fails as without the option, and gives its bytes back", async () => {
+  // T18 item 8: was "fails as without the option" (`Server returned non-JSON response`, -32700).
+  it("that breaks off while it is read is a network error, not retried for a write, and gives its bytes back", async () => {
     const broken = (): FedAnswer => fed([bytes('{"jsonrpc":"2.0",'), new Error("socket hang up")]);
     const books = ledger(1_000);
     const limited = client([broken().response], books.limit);
-    const plain = client([broken().response]);
 
     const withLimit = await failure(limited.api.call("createTask", { title: "t" }));
-    const without = await failure(plain.api.call("createTask", { title: "t" }));
 
-    expect(withLimit.message).toBe("Server returned non-JSON response");
-    expect([withLimit.message, withLimit.code]).toEqual([without.message, without.code]);
+    expect(withLimit.message).toBe("Network error: socket hang up");
+    expect(withLimit.code).toBeUndefined();
+    expect(withLimit).not.toBeInstanceOf(TimeoutError);
+    expect(withLimit.toMcpToolResult().content[0]?.text).toBe("UPSTREAM_ERROR [createTask]: Network error: socket hang up");
     expect(books.givenBack).toEqual([17]);
     expect(books.held()).toBe(0);
+    expect(limited.fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it("that breaks off while it is read is unchanged without the option (stdio): not JSON", async () => {
+    const plain = client([fed([bytes('{"jsonrpc":"2.0",'), new Error("socket hang up")]).response]);
+
+    const without = await failure(plain.api.call("createTask", { title: "t" }));
+
+    expect([without.message, without.code]).toEqual(["Server returned non-JSON response", -32700]);
   });
 
   it("whose caller is gone while it is read fails as cancelled, and gives its bytes back", async () => {
@@ -432,6 +442,229 @@ describe("answerLimit: a caller that is gone", () => {
     const err = await failure(api.call("getAllTasks", { project_id: 7 }));
 
     expect(err.message).toBe("Request cancelled: its caller is gone or the server is shutting down.");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// T18 item 8: a body that stops arriving
+// ---------------------------------------------------------------------------
+
+/** A client whose every attempt has `timeoutMs`, with `fetchImpl` as given. */
+function timedClient(
+  timeoutMs: number,
+  fetchImpl: (url: string, init: RequestInit) => Promise<Response>,
+  answerLimit?: AnswerLimit,
+): ApiClient {
+  return new ApiClient({
+    config: { url: "http://kanboard.test", apiToken: "TEST-TOKEN-aaaa1111", mode: "personal", username: "alice", timeoutMs },
+    logger: createLogger({ level: "silent" }),
+    fetchImpl: fetchImpl as unknown as typeof fetch,
+    ...(answerLimit === undefined ? {} : { answerLimit }),
+  });
+}
+
+/** A body that sends `first`, then nothing until the signal of the fetch ends it, as fetch does. */
+function stalledAfter(first: Uint8Array, signal: AbortSignal | null | undefined): Response {
+  let sent = false;
+  const stream = new ReadableStream<Uint8Array>(
+    {
+      pull(controller) {
+        if (!sent) {
+          sent = true;
+          controller.enqueue(first);
+          return;
+        }
+        return new Promise<void>((resolve) => {
+          const stop = (): void => {
+            controller.error(signal?.reason);
+            resolve();
+          };
+          if (signal?.aborted === true) stop();
+          else signal?.addEventListener("abort", stop, { once: true });
+        });
+      },
+    },
+    { highWaterMark: 0 },
+  );
+  return new Response(stream, { status: 200, headers: { "Content-Type": "application/json" } });
+}
+
+describe("answerLimit: a body that stops arriving (T18, item 8)", () => {
+  it("a timeout while the body is read is the same TIMEOUT as a timeout before the headers, not retried, bytes given back", async () => {
+    const books = ledger(1_000);
+    const midBody = vi.fn((_url: string, init: RequestInit) => Promise.resolve(stalledAfter(bytes('{"jsonrpc":'), init.signal)));
+    const beforeHeaders = vi.fn(
+      (_url: string, init: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init.signal?.addEventListener("abort", () => {
+            // What fetch rejects with when its signal ends it: the reason, a DOMException "TimeoutError".
+            reject(init.signal?.reason as DOMException);
+          });
+        }),
+    );
+
+    // An idempotent read: a transport failure would be tried three times.
+    const during = await failure(timedClient(40, midBody, books.limit).call("getAllTasks", { project_id: 7 }));
+    const before = await failure(timedClient(40, beforeHeaders, ledger(1_000).limit).call("getAllTasks", { project_id: 7 }));
+
+    expect(during).toBeInstanceOf(TimeoutError);
+    expect([during.name, during.method, during.message, during.code]).toEqual([before.name, before.method, before.message, before.code]);
+    expect(during.message).toBe("Request timed out after 40ms");
+    expect(during.toMcpToolResult()).toEqual(before.toMcpToolResult());
+    expect(during.toMcpToolResult().content[0]?.text).toBe("TIMEOUT [getAllTasks]: Request timed out after 40ms");
+    expect(midBody).toHaveBeenCalledTimes(1);
+    expect(books.givenBack).toEqual([11]);
+    expect(books.held()).toBe(0);
+  });
+
+  it("a connection that breaks off while the body is read is retried for an idempotent read, like other network errors", async () => {
+    const broken = fed([bytes('{"jsonrpc":"2.0",'), Object.assign(new TypeError("terminated"), { cause: new Error("other side closed") })]);
+    const whole = fed(chunked(ok(2, [{ id: 1 }]), 5));
+    const books = ledger(1_000);
+    const { api, fetchImpl } = client([broken.response, whole.response], books.limit);
+
+    await expect(api.call("getAllTasks", { project_id: 7 })).resolves.toEqual([{ id: 1 }]);
+
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    // The bytes of the broken answer were given back; those of the answer that was taken stay reserved.
+    expect(books.givenBack).toEqual([17]);
+    expect(books.held()).toBe(bytes(ok(2, [{ id: 1 }])).byteLength);
+  });
+
+  it("a connection that breaks off on every attempt ends as a network error after the retries", async () => {
+    const brokenAnswer = (): Response => fed([bytes("["), new TypeError("terminated")]).response;
+    const books = ledger(1_000);
+    const { api, fetchImpl } = client([brokenAnswer(), brokenAnswer(), brokenAnswer()], books.limit);
+
+    const err = await failure(api.batch([{ id: 1, method: "getTask", params: { task_id: 1 } }]));
+
+    expect([err.message, err.code, err.method]).toEqual(["Network error: terminated", undefined, "getTask"]);
+    expect(fetchImpl).toHaveBeenCalledTimes(3);
+    expect(books.held()).toBe(0);
+  });
+
+  it("a caller that goes away while the body stalls is told it was cancelled: neither a timeout nor a network error", async () => {
+    const ending = new AbortController();
+    const books = ledger(1_000);
+    const fetchImpl = vi.fn((_url: string, init: RequestInit) => {
+      setTimeout(() => {
+        ending.abort();
+      }, 20);
+      return Promise.resolve(stalledAfter(bytes("{"), init.signal));
+    });
+    const api = new ApiClient({
+      config: { url: "http://kanboard.test", apiToken: "TEST-TOKEN-aaaa1111", mode: "personal", username: "alice", timeoutMs: 5_000 },
+      logger: createLogger({ level: "silent" }),
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      answerLimit: books.limit,
+      signal: ending.signal,
+    });
+
+    const err = await failure(api.call("getAllTasks", { project_id: 7 }));
+
+    expect(err).not.toBeInstanceOf(TimeoutError);
+    expect(err.message).toBe("Request cancelled: its caller is gone or the server is shutting down.");
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(books.held()).toBe(0);
+  });
+
+  it("an answer that is too large keeps its own error", async () => {
+    const answer = fed(chunked(ok(1, "x".repeat(400)), 40));
+    const { api } = client([answer.response], ledger(100).limit);
+
+    const err = await failure(api.call("getAllComments", { task_id: 101 }));
+
+    expect(err.message).toBe(tooLarge("100 bytes"));
+    expect(err).not.toBeInstanceOf(TimeoutError);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// T18: an answer that arrives in many small chunks (finding C), and what the transport learns
+// ---------------------------------------------------------------------------
+
+describe("answerLimit: many small chunks (T18, finding C)", () => {
+  it("an answer in chunks of one byte gives the same result as without the option, every byte reserved once", async () => {
+    const text = ok(1, { title: "Ärger mit Ā und €", rows: Array.from({ length: 300 }, (_, i) => ({ id: i, t: "ü" })) });
+    const books = ledger(1_000_000);
+    const limited = client([fed(chunked(text, 1)).response], books.limit);
+    const plain = client([fed([bytes(text)]).response]);
+
+    const expected: unknown = await plain.api.call("getVersion");
+
+    await expect(limited.api.call("getVersion")).resolves.toEqual(expected);
+    expect(books.reserved).toHaveLength(bytes(text).byteLength);
+    expect(books.held()).toBe(bytes(text).byteLength);
+  });
+
+  it("an answer of chunks larger than the first buffer, and one of exactly the cap, are taken whole", async () => {
+    const big = ok(1, "y".repeat(300_000));
+    const size = bytes(big).byteLength;
+    const oneChunk = client([fed([bytes(big)]).response], ledger(size).limit);
+    const mixed = client([fed([...chunked(big.slice(0, 10), 1), ...chunked(big.slice(10), 70_000)]).response], ledger(size).limit);
+
+    await expect(oneChunk.api.call("getVersion")).resolves.toBe("y".repeat(300_000));
+    await expect(mixed.api.call("getVersion")).resolves.toBe("y".repeat(300_000));
+  });
+});
+
+describe("answerLimit: accepted (T18, item 5)", () => {
+  it("is told once for every answer with a 2xx status, before its body is read, also when the body is then dropped", async () => {
+    const accepted = vi.fn();
+    const answers = [fed([bytes(ok(1, "a"))]), fed([bytes(ok(2, "b"))]), fed([bytes(ok(3, "x".repeat(400)))])];
+    const { api } = client(
+      answers.map((a) => a.response),
+      { maxBytes: 100, reserve: () => true, accepted },
+    );
+
+    await api.call("createComment", {});
+    expect(accepted).toHaveBeenCalledTimes(1);
+    await api.call("createComment", {});
+    await failure(api.call("createComment", {}));
+
+    expect(accepted).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([401, 403, 404, 500])("is not told for an answer with status %d", async (status) => {
+    const accepted = vi.fn();
+    const { api } = client([fed([bytes("{}")], {}, status).response], { maxBytes: 100, reserve: () => true, accepted });
+
+    await failure(api.call("createComment", {}));
+
+    expect(accepted).not.toHaveBeenCalled();
+  });
+
+  it("is not told when the request never got an answer", async () => {
+    const accepted = vi.fn();
+    const { api } = client([], { maxBytes: 100, reserve: () => true, accepted });
+
+    await failure(api.call("createComment", {}));
+
+    expect(accepted).not.toHaveBeenCalled();
+  });
+});
+
+describe("isAnswerTooLarge (T18, finding B)", () => {
+  it("is true for an answer above the cap, declared or counted, single call or batch", async () => {
+    const declared = client([fed([], { "Content-Length": "101" }).response], ledger(100).limit);
+    const counted = client([fed(chunked(ok(1, "x".repeat(400)), 40)).response], ledger(100).limit);
+    const batch = client([fed(chunked("[" + "1,".repeat(300) + "1]", 64)).response], ledger(100).limit);
+
+    expect(isAnswerTooLarge(await failure(declared.api.call("getTask", { task_id: 1 })))).toBe(true);
+    expect(isAnswerTooLarge(await failure(counted.api.call("getTask", { task_id: 1 })))).toBe(true);
+    expect(isAnswerTooLarge(await failure(batch.api.batch([{ id: 1, method: "getTask", params: {} }])))).toBe(true);
+  });
+
+  it("is false for an answer there was no room for, and for any other failure", async () => {
+    const busy = client([fed(chunked(ok(1, "x".repeat(400)), 50)).response], ledger(10_000, 0).limit);
+    const notJson = client([fed([bytes("<html>")]).response], ledger(1_000).limit);
+    const forbidden = client([fed([], {}, 403).response], ledger(1_000).limit);
+
+    expect(isAnswerTooLarge(await failure(busy.api.call("getTask", { task_id: 1 })))).toBe(false);
+    expect(isAnswerTooLarge(await failure(notJson.api.call("getTask", { task_id: 1 })))).toBe(false);
+    expect(isAnswerTooLarge(await failure(forbidden.api.call("getTask", { task_id: 1 })))).toBe(false);
+    expect(isAnswerTooLarge(new KanboardApiError("getTask", tooLarge("100 bytes")))).toBe(false);
+    expect(isAnswerTooLarge(undefined)).toBe(false);
   });
 });
 

@@ -563,11 +563,11 @@ describe("requests being executed at the same time", () => {
 
 describe("an answer the client does not read", () => {
   it("closes the connection when the answer is not taken within the limit", async () => {
-    // One project with a name of 6 MiB: far more than a loopback connection buffers, and still
-    // an answer of Kanboard the server reads (one answer may have 8 MiB with the default budget).
+    // One project with a name of 5.5 MiB: far more than a loopback connection buffers, and still
+    // an answer of Kanboard the server reads (one answer may have 6 MiB with the default budget).
     const big = await startFakeKanboard(
       [ALICE],
-      [{ id: 7, name: "x".repeat(6 * 1024 * 1024), identifier: "BIG", tasks: [] }],
+      [{ id: 7, name: "x".repeat(5.5 * 1024 * 1024), identifier: "BIG", tasks: [] }],
     );
     try {
       const { server, port, logs } = await start({ limits: { responseFlushTimeoutMs: 300 } }, big.url);

@@ -303,9 +303,10 @@ describe("the access line (S36)", () => {
 
     const [served, anonymous] = accessLines(from);
     expect(Object.keys(served ?? {}).sort()).toEqual(
-      ["duration_ms", "hostname", "level", "method", "msg", "path", "pid", "req_id", "status", "time", "user"].sort(),
+      // T18 item 5: `user_verified` (Kanboard accepted the credentials) is on every line that names a user.
+      ["duration_ms", "hostname", "level", "method", "msg", "path", "pid", "req_id", "status", "time", "user", "user_verified"].sort(),
     );
-    expect(served).toMatchObject({ status: 200, user: "paula" });
+    expect(served).toMatchObject({ status: 200, user: "paula", user_verified: true });
     expect(anonymous).toMatchObject({ status: 401 });
     expect(anonymous).not.toHaveProperty("refused");
   });
@@ -348,6 +349,10 @@ describe("createHttpServer: a delegation that must never serve", () => {
     ["two accounts that differ only in case", ["lotse-svc", "Lotse-Svc"]],
     ["two accounts that differ only in an accent", ["second-svc", "lotse-svc", "l\u00f6tse-svc"]],
     ["the same account twice", ["lotse-svc", "lotse-svc"]],
+    // T18 item 7: invisible format characters.
+    ["two accounts that differ only in a zero width space", ["lotse-svc", "lotse-\u200bsvc"]],
+    ["two accounts that differ only in a soft hyphen", ["second-svc", "lotse\u00ad-svc", "lotse-svc"]],
+    ["two accounts that differ only in bidi marks", ["\u200elotse-svc\u200f", "lotse-svc"]],
   ])("refuses to start with %s", (_name, users) => {
     expect(() => createHttpServer({ ...base, delegation: { users } })).toThrow(ConfigError);
     expect(() => createHttpServer({ ...base, delegation: { users } })).toThrow(
@@ -371,6 +376,9 @@ describe("createHttpServer: a delegation that must never serve", () => {
     ["in mixed case", ["JsonRpc"]],
     ["with an accent", ["lotse-svc", "js\u00f6nrpc"]],
     ["in full-width letters", ["\uff4a\uff53\uff4f\uff4e\uff52\uff50\uff43", "lotse-svc"]],
+    // T18 item 7: invisible format characters.
+    ["with a zero width space", ["lotse-svc", "json\u200brpc"]],
+    ["with a word joiner and a soft hyphen", ["js\u2060on\u00adrpc"]],
   ])("refuses to start with another spelling of the application API user: %s", (_name, users) => {
     expect(() => createHttpServer({ ...base, delegation: { users } })).toThrow(ConfigError);
     expect(() => createHttpServer({ ...base, delegation: { users } })).toThrow(
@@ -405,7 +413,7 @@ describe("createHttpServer: a delegation that must never serve", () => {
   });
 
   it("starts with accounts that are different names for Kanboard too", () => {
-    const users = ["lotse-svc", "lotse-svc2", "lotse_svc", "second-svc", "lotse svc"];
+    const users = ["lotse-svc", "lotse-svc2", "lotse_svc", "second-svc", "lotse svc", "lotse-\u200bsvc3"];
     expect(() => createHttpServer({ ...base, delegation: { users } })).not.toThrow();
   });
 

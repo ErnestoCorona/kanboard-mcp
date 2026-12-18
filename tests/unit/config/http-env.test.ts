@@ -48,10 +48,10 @@ describe("loadHttpEnv", () => {
       KANBOARD_MCP_HTTP_DELEGATE_USERS: [],
       KANBOARD_MCP_HTTP_DELEGATION_CACHE_SECONDS: 60,
       KANBOARD_MCP_HTTP_MAX_IN_FLIGHT: 32,
-      KANBOARD_MCP_HTTP_UPSTREAM_BUDGET_MB: 32,
+      KANBOARD_MCP_HTTP_UPSTREAM_BUDGET_MB: 24,
     });
     expect(DEFAULT_HTTP_MAX_IN_FLIGHT).toBe(32);
-    expect(DEFAULT_HTTP_UPSTREAM_BUDGET_MB).toBe(32);
+    expect(DEFAULT_HTTP_UPSTREAM_BUDGET_MB).toBe(24);
     expect(DEFAULT_HTTP_HOST).toBe("127.0.0.1");
     expect(DEFAULT_HTTP_PORT).toBe(3001);
   });
@@ -176,7 +176,7 @@ describe("loadHttpEnv", () => {
       expect(err.message).toBe(
         "Environment configuration is invalid:\n" +
           "  • KANBOARD_MCP_HTTP_UPSTREAM_BUDGET_MB: KANBOARD_MCP_HTTP_UPSTREAM_BUDGET_MB must be an integer " +
-          "between 8 and 4096 (MiB of Kanboard answers all requests in flight may hold together; default 32)",
+          "between 8 and 4096 (MiB of Kanboard answers all requests in flight may hold together; default 24)",
       );
     },
   );
@@ -187,7 +187,7 @@ describe("loadHttpEnv", () => {
       KANBOARD_MCP_HTTP_UPSTREAM_BUDGET_MB: "16",
     });
     const { KANBOARD_MCP_HTTP_UPSTREAM_BUDGET_MB: unset, ...base } = loadHttpEnv(BASE);
-    expect([set, unset]).toEqual([16, 32]);
+    expect([set, unset]).toEqual([16, 24]);
     expect(rest).toEqual(base);
   });
 

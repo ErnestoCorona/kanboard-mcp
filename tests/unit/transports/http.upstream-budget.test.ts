@@ -341,9 +341,9 @@ describe("the Kanboard bytes of a request in flight", () => {
     expect(upstreamBytesInFlight(createPlainServer())).toBe(0);
   });
 
-  it("has a budget of 32 MiB by default, so one answer may have 8 MiB", () => {
-    expect(DEFAULT_HTTP_LIMITS.maxUpstreamBytesInFlight).toBe(32 * MIB);
-    expect(answerCapOf(DEFAULT_HTTP_LIMITS.maxUpstreamBytesInFlight)).toBe(8 * MIB);
+  it("has a budget of 24 MiB by default, so one answer may have 6 MiB", () => {
+    expect(DEFAULT_HTTP_LIMITS.maxUpstreamBytesInFlight).toBe(24 * MIB);
+    expect(answerCapOf(DEFAULT_HTTP_LIMITS.maxUpstreamBytesInFlight)).toBe(6 * MIB);
   });
 });
 
@@ -474,14 +474,14 @@ describe("the bytes of a request are released however it ends", () => {
 
   it("the client does not take its answer: the time limit for taking it ends the request", async () => {
     const kanboard = await prepared();
-    // 6.5 million characters: more than a connection buffers for a client that does not read,
-    // and still an answer of Kanboard the server reads (8 MiB with the default budget).
-    kanboard.results.set("getAllComments", comments(100, 65_000));
+    // 5.8 million characters: more than a connection buffers for a client that does not read,
+    // and still an answer of Kanboard the server reads (6 MiB with the default budget).
+    kanboard.results.set("getAllComments", comments(100, 58_000));
     const { server, port } = await serve(kanboard.url, { limits: { responseFlushTimeoutMs: 1_000 } });
 
     silentClient(port, LIST_COMMENTS);
 
-    expect(await until(() => kanboard.sent() > 6 * MIB && upstreamBytesInFlight(server) === kanboard.sent())).toBe(true);
+    expect(await until(() => kanboard.sent() > 5.5 * MIB && upstreamBytesInFlight(server) === kanboard.sent())).toBe(true);
     // Still held a moment later: the answer is written, but nobody takes it.
     await pause(300);
     expect(upstreamBytesInFlight(server)).toBe(kanboard.sent());

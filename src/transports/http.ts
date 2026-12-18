@@ -60,7 +60,8 @@
  * - Every list tool pages by default (`pageByDefault: true`): a call without
  *   `limit` returns 25 tasks / comments or 100 of anything else (spec S19).
  * - No request header, no query string and no body is ever passed to the
- *   logger; the access line names the caller by username only.
+ *   logger; the access line names the caller by username only, as claimed,
+ *   and says whether Kanboard accepted the credentials (`user_verified`).
  *
  * TLS is not terminated here: expose the server through a reverse proxy, or
  * only on a trusted network.
@@ -643,6 +644,10 @@ async function handleMcp(
     maxBytes: answerCapOf(limits.maxUpstreamBytesInFlight),
     reserve: held.reserve,
     giveBack: held.giveBack,
+    // Kanboard took the credentials of this request: the access line may say so.
+    accepted: () => {
+      identity.verified = true;
+    },
   };
 
   // Everything below belongs to this request alone.
@@ -788,11 +793,14 @@ function limitFlushTime(res: ServerResponse, socket: Socket, ms: number): void {
  * `Authorization` header only, and a fresh handler bundle, `McpServer` and
  * transport are built for it. One access line per request is logged with
  * `req_id`, `method`, `path` (no query string), `status`, `duration_ms` and,
- * once the header is parsed, the `user` (the Kanboard username; never the
- * token). A delegated request adds `on_behalf_of` (the Kanboard user id of the
- * person) and `delegated: true`; a request refused by the rules of delegated
- * mode adds `refused` with the reason code, and never a header value.
- * A request the client abandoned before it was answered is logged
+ * once the header is parsed, the `user` (the Kanboard username the request
+ * claims; never the token) with `user_verified`: `true` once Kanboard answered
+ * a call made with those credentials in this request (for a delegated request
+ * that is the lookup of the service account, unless its projects came from
+ * the cache), `false` otherwise. A delegated request adds `on_behalf_of` (the
+ * Kanboard user id of the person) and `delegated: true`; a request refused by
+ * the rules of delegated mode adds `refused` with the reason code, and never a
+ * header value. A request the client abandoned before it was answered is logged
  * with `status: null` and `aborted: true`; an answer that was written but
  * never taken completely with its `status` and `aborted: true`.
  *
@@ -898,7 +906,7 @@ export function createHttpServer(opts: HttpServerOptions): Server {
           path,
           status: answered ? res.statusCode : null,
           duration_ms: Math.round(performance.now() - started),
-          ...(identity.user === undefined ? {} : { user: identity.user }),
+          ...(identity.user === undefined ? {} : { user: identity.user, user_verified: identity.verified === true }),
           ...(identity.onBehalfOf === undefined ? {} : { on_behalf_of: identity.onBehalfOf, delegated: true }),
           ...(identity.refused === undefined ? {} : { refused: identity.refused }),
           ...(delivered ? {} : { aborted: true }),

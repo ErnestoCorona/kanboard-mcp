@@ -28,6 +28,8 @@ import {
   toToolErrorResult,
 } from "../../../src/shared/errors.js";
 import type { OverdueTaskRow, Project, Task, TaskRow } from "../../../src/shared/types.js";
+import { ApiClient } from "../../../src/handler/api-client.js";
+import { createLogger } from "../../../src/shared/logger.js";
 
 const PERSON = 4711;
 const VISIBLE = new Set([1, 5]);
@@ -719,7 +721,10 @@ describe("readBatch: each item by the rule of its method", () => {
 
   it("adds no getTask when every task id is named by an id search of the batch", async () => {
     const { handler, inner } = build();
-    inner.readBatch.mockResolvedValue(emptyBatch({ searches: [[row(50, 5)]], taskTags: new Map([[50, []]]) }));
+    // T18 (4c): every list asked for needs its answer, so the stub answers the comments too.
+    inner.readBatch.mockResolvedValue(
+      emptyBatch({ searches: [[row(50, 5)]], taskTags: new Map([[50, []]]), comments: new Map([[50, []]]) }),
+    );
 
     await handler.readBatch({ searches: [{ project_id: 5, query: "id:50" }], taskTags: [50], comments: [50] });
 
@@ -1029,5 +1034,134 @@ describe("visibility is asked for once per handler", () => {
     await Promise.all([handler.getMyProjects(), handler.getTask(50), handler.getMyProjects()]);
 
     expect(lookups).toHaveBeenCalledOnce();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// T18: answers dropped for size, and batch answers that are missing
+// ---------------------------------------------------------------------------
+
+/** The error of an answer larger than the cap, as the API client raises it for `method`. */
+async function tooLarge(method: string): Promise<KanboardApiError> {
+  const api = new ApiClient({
+    config: { url: "http://kanboard.test", apiToken: "t", mode: "personal", username: "svc" },
+    logger: createLogger({ level: "silent" }),
+    fetchImpl: () => Promise.resolve(new Response("x".repeat(100), { headers: { "Content-Length": "100" } })),
+    answerLimit: { maxBytes: 10, reserve: () => true },
+  });
+  const err: unknown = await api.call(method, {}).catch((reason: unknown) => reason);
+  if (!(err instanceof KanboardApiError)) throw new Error("expected a KanboardApiError");
+  return err;
+}
+
+const TOO_LARGE = /^UPSTREAM_ERROR \[\w+\]: Kanboard's answer is larger than this server reads/;
+
+describe("an answer dropped because it is larger than this server reads (T18, finding B, S32)", () => {
+  it("getTask: answers like a task that does not exist", async () => {
+    const { handler, inner } = build();
+    inner.getTask.mockRejectedValue(await tooLarge("getTask"));
+
+    expect(await failure(handler.getTask(50))).toBe(taskNotFound(50));
+  });
+
+  it.each(["getAllComments", "getAllSubtasks", "getTaskTags"] as const)(
+    "%s: the batch with the lookup does not fit: the task is not found",
+    async (name) => {
+      const { handler, inner } = build();
+      inner.readBatch.mockRejectedValue(await tooLarge(name));
+
+      expect(await failure(handler[name](50))).toBe(taskNotFound(50));
+    },
+  );
+
+  it("readBatch with one task: the task is not found", async () => {
+    const { handler, inner } = build();
+    inner.readBatch.mockRejectedValue(await tooLarge("getTaskTags"));
+
+    expect(await failure(handler.readBatch({ taskTags: [50], comments: [50] }))).toBe(taskNotFound(50));
+  });
+
+  it("readBatch with several tasks, or with projects only: the error that says it is too large stays", async () => {
+    const { handler, inner } = build();
+    inner.readBatch.mockRejectedValue(await tooLarge("getTaskTags"));
+
+    expect(await failure(handler.readBatch({ taskTags: [50, 51] }))).toMatch(TOO_LARGE);
+    expect(await failure(handler.readBatch({ searches: [{ project_id: 5, query: "status:open" }] }))).toMatch(TOO_LARGE);
+  });
+
+  it.each(["getProjectByIdentifier", "getProjectByName"] as const)(
+    "%s: a project row that does not fit is the same not found",
+    async (name) => {
+      const { handler, inner } = build();
+      inner[name].mockRejectedValue(await tooLarge(name));
+
+      expect(await failure(handler[name]("x"))).toBe(PROJECT_NOT_FOUND);
+    },
+  );
+
+  it("a call about a visible project keeps the error that says it is too large", async () => {
+    const { handler, inner } = build();
+    inner.searchTasks.mockRejectedValue(await tooLarge("searchTasks"));
+
+    expect(await failure(handler.searchTasks({ project_id: 5, query: "status:open" }))).toMatch(TOO_LARGE);
+  });
+});
+
+describe("readBatch: a requested item without an answer fails the call (T18, item 4c)", () => {
+  it("a search without an answer is never taken for an empty result", async () => {
+    const { handler, inner } = build();
+    inner.readBatch.mockResolvedValue(emptyBatch({ searches: [] }));
+
+    expect(await failure(handler.readBatch({ searches: [{ project_id: 5, query: "status:open" }] }))).toBe(
+      "UPSTREAM_ERROR [searchTasks]: searchTasks: no answer in the batch response",
+    );
+  });
+
+  it("the second of two searches without an answer", async () => {
+    const { handler, inner } = build();
+    inner.readBatch.mockResolvedValue(emptyBatch({ searches: [[row(50, 5)]] }));
+
+    expect(
+      await failure(
+        handler.readBatch({
+          searches: [
+            { project_id: 5, query: "status:open" },
+            { project_id: 1, query: "status:open" },
+          ],
+        }),
+      ),
+    ).toBe("UPSTREAM_ERROR [searchTasks]: searchTasks: no answer in the batch response");
+  });
+
+  it.each([
+    ["taskTags", "getTaskTags"],
+    ["comments", "getAllComments"],
+    ["subtasks", "getAllSubtasks"],
+  ] as const)("%s of a task placed by the batch, without an answer: never an empty list", async (list, method) => {
+    const { handler, inner } = build();
+    // The id search places task 50 in visible project 5; the list asked for has no answer.
+    inner.readBatch.mockResolvedValue(emptyBatch({ searches: [[row(50, 5)]] }));
+
+    expect(await failure(handler.readBatch({ searches: [{ project_id: 5, query: "id:50" }], [list]: [50] }))).toBe(
+      `UPSTREAM_ERROR [${method}]: ${method}: no answer in the batch response`,
+    );
+  });
+
+  it("the users of a project without an answer", async () => {
+    const { handler, inner } = build();
+    inner.readBatch.mockResolvedValue(emptyBatch());
+
+    expect(await failure(handler.readBatch({ projectUsers: [5] }))).toBe(
+      "UPSTREAM_ERROR [getProjectUsers]: getProjectUsers: no answer in the batch response",
+    );
+  });
+
+  it("a task that is not placed still answers not found first: no error about its lists", async () => {
+    const { handler, inner } = build();
+    inner.readBatch.mockResolvedValue(emptyBatch({ searches: [[]] }));
+
+    expect(await failure(handler.readBatch({ searches: [{ project_id: 5, query: "id:50" }], comments: [50] }))).toBe(
+      taskNotFound(50),
+    );
   });
 });

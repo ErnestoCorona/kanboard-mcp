@@ -56,13 +56,14 @@ export const MAX_HTTP_MAX_IN_FLIGHT = 256;
 /**
  * Default of `KANBOARD_MCP_HTTP_UPSTREAM_BUDGET_MB`: how many MiB of Kanboard
  * answers all requests in flight may hold together. One answer may take a
- * quarter of it (8 MiB). What a byte of an answer costs on the heap is
+ * quarter of it (6 MiB). What a byte of an answer costs on the heap is
  * measured, and stated with the limits of the transport (`HttpLimits` in
- * `../transports/http-shared.ts`): with 32 MiB, and 32 requests in flight
- * that hold the costliest bodies at the same time, 291 MiB of a 512 MB heap
- * were in use; with 64 MiB that case ended the server.
+ * `../transports/http-shared.ts`): up to 6.1 MiB of heap per MiB of answer.
+ * With 32 MiB, and 32 requests in flight that hold the costliest bodies at the
+ * same time, the costliest answers found took 355 MiB of a 512 MB heap (69%);
+ * with 64 MiB a milder case ended the server. Hence 24 MiB.
  */
-export const DEFAULT_HTTP_UPSTREAM_BUDGET_MB = 32;
+export const DEFAULT_HTTP_UPSTREAM_BUDGET_MB = 24;
 
 /**
  * Least that `KANBOARD_MCP_HTTP_UPSTREAM_BUDGET_MB` accepts: one answer may
@@ -340,7 +341,7 @@ export interface HttpEnvConfig {
   KANBOARD_MCP_HTTP_MAX_IN_FLIGHT: number;
   /**
    * How many MiB of Kanboard answers all requests in flight may hold
-   * together: 8 to 4096, default 32. One answer may have a quarter of it; a
+   * together: 8 to 4096, default 24. One answer may have a quarter of it; a
    * larger one, and one there is no room for, fails its tool call with an
    * `UPSTREAM_ERROR`. It is the second number the memory of the server scales
    * with (see `HttpLimits` in `../transports/http-shared.ts`).
@@ -373,7 +374,7 @@ function withoutEmpty(env: NodeJS.ProcessEnv, names: readonly string[]): Record<
  * required when delegation is on, and never `jsonrpc`),
  * `KANBOARD_MCP_HTTP_DELEGATION_CACHE_SECONDS` (0 to 60, default 60),
  * `KANBOARD_MCP_HTTP_MAX_IN_FLIGHT` (1 to 256, default 32),
- * `KANBOARD_MCP_HTTP_UPSTREAM_BUDGET_MB` (8 to 4096, default 32). An empty
+ * `KANBOARD_MCP_HTTP_UPSTREAM_BUDGET_MB` (8 to 4096, default 24). An empty
  * optional variable counts as not set.
  *
  * `KANBOARD_USERNAME`, `KANBOARD_API_TOKEN` and `KANBOARD_AUTH_MODE` are

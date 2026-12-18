@@ -60,37 +60,44 @@ import { parseBasicAuthorization, type RequestCredentials } from "./http-auth.js
  * | the same objects, and the megabyte as the text of `create_comment`, while Kanboard holds that call: the text is held a second time in the call to Kanboard | 5.0 MiB |
  *
  * What the Kanboard answers held by the requests in flight cost, measured the
- * same way with the budget full (four answers of 7.9 MiB each to
- * `list_comments`, which returns them whole, held by clients that do not
- * read): 4.1 MiB of heap per MiB of answer when the text has a character
- * outside Latin-1, 129 MiB for the default budget of 32 MiB. Such text,
- * returned whole, is the costliest answer found: task rows with titles of it
- * (`list_tasks`, which reads them a second time for the names of its page)
- * took 2.1 MiB per MiB, and a list of which only a page is returned is held
- * only while it is parsed.
+ * same way with the budget full (answers of just under a quarter of the
+ * budget each to `list_comments`, which returns them whole, held by clients
+ * that do not read): up to 6.1 MiB of heap per MiB of answer, for comments
+ * made of `"` or `\` with one character outside Latin-1 (two bytes per
+ * character, and each quote escaped once in `structuredContent` and twice in
+ * the text block of the result; 146 MiB for the default budget of 24 MiB).
+ * Text with a character outside Latin-1 and nothing to escape took 4.1 MiB
+ * per MiB; task rows with titles of it (`list_tasks`, which reads them a
+ * second time for the names of its page) 2.1 MiB per MiB; a list of which only
+ * a page is returned is held only while it is parsed.
  *
  * Heap in use is therefore at most about
- * `maxInFlightRequests × 5.0 MiB + maxUpstreamBytesInFlight × 4.1 + 22 MiB`:
- * 313 MiB with the defaults. That is what is held once the answers are
+ * `maxInFlightRequests × 5.0 MiB + maxUpstreamBytesInFlight × 6.1 + 22 MiB`:
+ * 328 MiB with the defaults. That is what is held once the answers are
  * built; while one is parsed and written out it exists several times over,
- * so the sum has to stay well below the heap limit. Measured with both at once (28 requests with the
- * costliest bodies held by Kanboard, 4 unread answers that fill the budget):
- * 291 MiB of the 512, and 611 MiB of resident memory. The same case with a
- * budget of 64 MiB ended the server, which is why the default is 32 MiB.
- * Each part alone: 184 MiB for 32 requests with the costliest bodies, 152 MiB
- * for the full budget. The second row of the table and the answers need a
- * caller Kanboard accepts; a caller with made-up credentials reaches the
- * first row (99 MiB of the 121 MiB measured with 32 in flight). A burst of
- * 250 connections with such bodies and made-up credentials, read or not
- * read, stayed at 36 MiB of heap in use after collection, 152 MiB before it
- * and 389 MiB of resident memory, whatever they asked for (`tools/list`,
- * `ping`, an unknown tool, an argument that is refused).
+ * so the sum has to stay well below the heap limit. Measured with both at
+ * once (28 requests with the costliest bodies held by Kanboard, 4 unread
+ * answers of quotes that fill the budget): 307 MiB of the 512 (60%) after
+ * collection, up to 361 MiB before it, and up to 826 MiB of resident memory.
+ * With a budget of 32 MiB the same case took 355 MiB (69%), which is why the
+ * default is 24 MiB; with 64 MiB a milder case (text without quotes) ended
+ * the server. Each part alone: 184 MiB for 32 requests with the costliest
+ * bodies, 168 MiB for the full budget of quotes. The second row of the table
+ * and the answers need a caller Kanboard accepts; a caller with made-up
+ * credentials reaches the first row (99 MiB of the 121 MiB measured with 32
+ * in flight). A burst of 250 connections with such bodies and made-up
+ * credentials, read or not read, stayed at 36 MiB of heap in use after
+ * collection, 152 MiB before it and 389 MiB of resident memory, whatever they
+ * asked for (`tools/list`, `ping`, an unknown tool, an argument that is
+ * refused).
  *
  * Resident memory is more than the heap, and it is what a container limit
  * has to cover: the answers of Kanboard are bytes outside the heap while they
  * arrive and again on their way out, and the heap grows towards its limit
- * before it is collected. The most measured with the defaults was 817 MiB
- * (64 clients that take answers of 7.9 MiB as fast as they come).
+ * before it is collected. The most measured with the defaults was 1,039 MiB,
+ * with 435 MiB of heap in use before collection (28 requests with the
+ * costliest bodies held by Kanboard, and 32 clients that take answers of
+ * quotes just under the cap as fast as they come).
  *
  * What the limits replaced, each measured the same way and each reachable
  * with made-up credentials: a megabyte of empty arrays took 13.4 MiB per
@@ -212,8 +219,8 @@ export interface HttpLimits {
  * largest call a tool accepts, a `create_tasks_batch` of 100 tasks with 12
  * fields each, is 1,309; text does not count, however long. No client in use
  * sends an `id` longer than a UUID (36 characters). 32 requests in flight is
- * the default of `KANBOARD_MCP_HTTP_MAX_IN_FLIGHT`, 32 MiB of Kanboard answers
- * the default of `KANBOARD_MCP_HTTP_UPSTREAM_BUDGET_MB`.
+ * the default of `KANBOARD_MCP_HTTP_MAX_IN_FLIGHT`, 24 MiB of Kanboard answers
+ * (6 MiB per answer) the default of `KANBOARD_MCP_HTTP_UPSTREAM_BUDGET_MB`.
  */
 export const DEFAULT_HTTP_LIMITS: Readonly<HttpLimits> = Object.freeze({
   maxBodyBytes: 1024 * 1024,
@@ -571,10 +578,13 @@ export function parseOnBehalfOfUserId(value: unknown): number | null {
 
 /**
  * A username as a MySQL-backed Kanboard may compare it: compatibility
- * decomposition (NFKD), combining marks removed, lower case, trailing
- * whitespace removed. MySQL's default collations ignore case, accents and
- * trailing spaces, so Kanboard can authenticate `Lotse-Svc`, `lötse-svc` and
- * `lotse-svc ` as the user `lotse-svc`.
+ * decomposition (NFKD), combining marks removed, invisible format characters
+ * removed (`\p{Cf}`: soft hyphen, zero width space, joiner and non-joiner, word
+ * joiner, zero width no-break space, the bidi marks, embeddings and isolates),
+ * lower case, trailing whitespace removed. MySQL's default collations ignore
+ * case, accents and trailing spaces, and give many format characters no weight
+ * at all, so Kanboard can authenticate `Lotse-Svc`, `lötse-svc`, `lotse-svc `
+ * and `lotse-<U+200B>svc` as the user `lotse-svc`.
  *
  * Two names with the same fold MAY be one Kanboard account; two names with
  * different folds are treated as different accounts. It is used only to
@@ -588,7 +598,7 @@ export function parseOnBehalfOfUserId(value: unknown): number | null {
 export function foldUsername(username: string): string {
   return username
     .normalize("NFKD")
-    .replace(/\p{M}/gu, "")
+    .replace(/[\p{M}\p{Cf}]/gu, "")
     .toLowerCase()
     .replace(/\s+$/u, "");
 }
@@ -604,8 +614,19 @@ export type DelegationRefusal =
 
 /** What the access line reports about the caller; filled in once it is known. */
 export interface RequestIdentity {
-  /** The Kanboard username of the `Authorization` header; never the token. */
+  /**
+   * The Kanboard username of the `Authorization` header, as the request CLAIMS
+   * it: nothing has checked it at admission. Never the token.
+   */
   user?: string;
+  /**
+   * Set once Kanboard answered a call made with the credentials of the
+   * request with a 2xx status (it answers 401 for wrong ones): the access line
+   * then says `user_verified: true`. In delegated mode the first such call is
+   * the lookup of the service account (`getMe`), unless its projects came from
+   * the cache.
+   */
+  verified?: boolean;
   /** Delegated mode: the Kanboard user id of the person the request is made for. */
   onBehalfOf?: number;
   /** Set when the request was refused by the rules of delegated mode. */

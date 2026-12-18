@@ -161,6 +161,51 @@ export interface ReadBatchRequest {
   subtasks?: readonly number[];
 }
 
+/** The lists of a {@link ReadBatchRequest} an item can belong to. */
+export type ReadBatchList = "searches" | "overdue" | "taskTags" | "projectUsers" | "comments" | "subtasks" | "tasks";
+
+/** One item of a {@link KanboardHandler.readBatch} that failed. */
+export interface ReadBatchFailure {
+  /** The list of the request the item belongs to. */
+  list: ReadBatchList;
+  /** For `searches` the index in `request.searches`; otherwise the task or project id of the item. */
+  key: number;
+  /**
+   * Why: Kanboard's error for the item (401/403 as an `AuthError`), the error
+   * its answer was decoded with (null for a task: `NotFoundError`; a row the
+   * schema refuses: `ResponseSchemaError`; `false`: `KanboardApiError`), or no
+   * answer at all.
+   */
+  error: unknown;
+}
+
+/**
+ * What a {@link KanboardHandler.readBatch} that failed had read nevertheless:
+ * the answer of every item that succeeded, decoded, and every item that did
+ * not, in the order of the batch. An item that failed has no entry in its map
+ * (and a failed search no entry in `searches`): nothing stands in for it.
+ */
+export interface ReadBatchOutcome {
+  result: ReadBatchResult;
+  failures: readonly ReadBatchFailure[];
+}
+
+/** Outcomes of failed `readBatch` calls, by the error each threw. */
+const READ_BATCH_OUTCOMES = new WeakMap<object, ReadBatchOutcome>();
+
+/**
+ * What the `readBatch` that threw `err` had read: see {@link ReadBatchOutcome}.
+ * `undefined` for any other error, among them one of the batch as a whole
+ * (HTTP 403, an answer that was too large, a timeout): no item was read then.
+ *
+ * For delegated mode, which decides per item what it may release (a read by
+ * task id only once the lookup after it placed the task). Everybody else gets
+ * the error a failed batch always threw: the first failed item's.
+ */
+export function readBatchOutcome(err: unknown): ReadBatchOutcome | undefined {
+  return typeof err === "object" && err !== null ? READ_BATCH_OUTCOMES.get(err) : undefined;
+}
+
 /** Decoded answers of {@link KanboardHandler.readBatch}. */
 export interface ReadBatchResult {
   /** One row list per `request.searches` entry, same order. */
@@ -239,9 +284,41 @@ function decodeGetSingle<T>(method: string, raw: unknown, schema: ZodTypeAny, lo
 }
 
 /**
+ * Most items one decode logs one by one when it drops them. A malformed
+ * answer can hold millions of items (finding D of the T16 check): the rest
+ * are counted in one more line.
+ */
+export const MAX_DROPPED_ITEM_WARNINGS = 5;
+
+/**
+ * Count the items one decode drops; the first {@link MAX_DROPPED_ITEM_WARNINGS}
+ * are logged one by one (`warn` is called only for them), and `done` logs one
+ * line with how many were dropped in all when there were more.
+ */
+function droppedItems(
+  logger: Logger,
+  method: string,
+  summary: string,
+): { drop: (warn: () => void) => void; done: () => void } {
+  let dropped = 0;
+  return {
+    drop: (warn) => {
+      dropped++;
+      if (dropped <= MAX_DROPPED_ITEM_WARNINGS) warn();
+    },
+    done: () => {
+      if (dropped > MAX_DROPPED_ITEM_WARNINGS) {
+        logger.warn({ method, dropped, logged: MAX_DROPPED_ITEM_WARNINGS }, summary);
+      }
+    },
+  };
+}
+
+/**
  * Decode a list getter response.
  * - false → KanboardApiError (server-side list failure)
- * - array → parse each item; drop malformed, log warn
+ * - array → parse each item; drop malformed, log warn (a bounded number of
+ *   lines: {@link MAX_DROPPED_ITEM_WARNINGS})
  * - empty array → return []
  */
 function decodeGetList<T>(method: string, raw: unknown, schema: ZodTypeAny, logger: Logger): T[] {
@@ -254,15 +331,19 @@ function decodeGetList<T>(method: string, raw: unknown, schema: ZodTypeAny, logg
   }
 
   const items: T[] = [];
+  const dropped = droppedItems(logger, method, "decodeGetList: more malformed items were dropped than are logged one by one");
   for (let i = 0; i < raw.length; i++) {
     const result = schema.safeParse(raw[i]) as { success: true; data: T } | { success: false; error: ZodError };
     if (result.success) {
       items.push(result.data);
     } else {
-      const msg = result.error.issues.map((issue: ZodIssue) => issue.message).join("; ");
-      logger.warn({ method, index: i, error: msg }, "decodeGetList: dropping malformed item");
+      dropped.drop(() => {
+        const msg = result.error.issues.map((issue: ZodIssue) => issue.message).join("; ");
+        logger.warn({ method, index: i, error: msg }, "decodeGetList: dropping malformed item");
+      });
     }
   }
+  dropped.done();
 
   return items;
 }
@@ -289,24 +370,34 @@ function decodeProjectUsers(projectId: number, raw: unknown, logger: Logger): Pr
 
   const dict = raw as Record<string, unknown>;
   const members: ProjectMember[] = [];
+  const dropped = droppedItems(
+    logger,
+    "getProjectUsers",
+    "getProjectUsers: more malformed entries were dropped than are logged one by one",
+  );
   for (const [key, value] of Object.entries(dict)) {
     const userId = Number(key);
     if (!Number.isFinite(userId) || userId <= 0) {
-      logger.warn(
-        { method: "getProjectUsers", projectId, key },
-        "getProjectUsers: dropping malformed user_id key",
-      );
+      dropped.drop(() => {
+        logger.warn(
+          { method: "getProjectUsers", projectId, key },
+          "getProjectUsers: dropping malformed user_id key",
+        );
+      });
       continue;
     }
     if (typeof value !== "string") {
-      logger.warn(
-        { method: "getProjectUsers", projectId, key, valueType: typeof value },
-        "getProjectUsers: dropping non-string username",
-      );
+      dropped.drop(() => {
+        logger.warn(
+          { method: "getProjectUsers", projectId, key, valueType: typeof value },
+          "getProjectUsers: dropping non-string username",
+        );
+      });
       continue;
     }
     members.push({ user_id: userId, username: value });
   }
+  dropped.done();
 
   members.sort((a, b) => a.user_id - b.user_id);
   return members;
@@ -330,13 +421,17 @@ function decodeTaskTags(taskId: number, raw: unknown, logger: Logger): string[] 
   }
   const values: unknown[] = Array.isArray(raw) ? raw : Object.values(raw);
   const names: string[] = [];
+  const dropped = droppedItems(logger, "getTaskTags", "getTaskTags: more non-string tags were dropped than are logged one by one");
   for (const value of values) {
     if (typeof value === "string") {
       names.push(value);
     } else {
-      logger.warn({ method: "getTaskTags", taskId, valueType: typeof value }, "getTaskTags: dropping non-string tag");
+      dropped.drop(() => {
+        logger.warn({ method: "getTaskTags", taskId, valueType: typeof value }, "getTaskTags: dropping non-string tag");
+      });
     }
   }
+  dropped.done();
   return names;
 }
 
@@ -752,6 +847,11 @@ export class KanboardHandler {
    * answer is decoded like its single-call method. Nothing is sent for an
    * empty request.
    *
+   * When an item fails, the call fails with the error of the first failed item
+   * in batch order, as it always did: no partial result. Every other item is
+   * still decoded, and {@link readBatchOutcome} reads from that error what was
+   * answered and why each failed item failed (for delegated mode).
+   *
    * @throws {AuthError} when an item is refused with 401/403 (FORBIDDEN).
    * @throws {KanboardApiError} when any item fails or is malformed: no partial result.
    */
@@ -764,17 +864,26 @@ export class KanboardHandler {
       subtasks: new Map(),
     };
     const calls: BatchCall[] = [];
-    const decoders = new Map<number, { method: string; decode: (raw: unknown) => void }>();
-    const add = (method: string, params: object, decode: (raw: unknown) => void): void => {
+    const decoders = new Map<
+      number,
+      { method: string; list: ReadBatchList; key: number; decode: (raw: unknown) => void }
+    >();
+    const add = (
+      method: string,
+      params: object,
+      list: ReadBatchList,
+      key: number,
+      decode: (raw: unknown) => void,
+    ): void => {
       const id = calls.length + 1;
       calls.push({ method, params, id });
-      decoders.set(id, { method, decode });
+      decoders.set(id, { method, list, key, decode });
     };
 
+    // A search's rows are set when its answer is decoded: a failed search has no entry.
     const addSearches = (): void => {
       (request.searches ?? []).forEach((search, index) => {
-        result.searches.push([]);
-        add("searchTasks", { project_id: search.project_id, query: search.query }, (raw) => {
+        add("searchTasks", { project_id: search.project_id, query: search.query }, "searches", index, (raw) => {
           result.searches[index] = this.#decodeTaskRows(raw);
         });
       });
@@ -785,7 +894,7 @@ export class KanboardHandler {
       const overdue = new Map<number, OverdueTaskRow[]>();
       result.overdue = overdue;
       for (const projectId of request.overdue) {
-        add("getOverdueTasksByProject", { project_id: projectId }, (raw) => {
+        add("getOverdueTasksByProject", { project_id: projectId }, "overdue", projectId, (raw) => {
           overdue.set(
             projectId,
             decodeGetList<OverdueTaskRow>("getOverdueTasksByProject", raw, OverdueTaskRowSchema, this.#logger),
@@ -794,22 +903,22 @@ export class KanboardHandler {
       }
     }
     for (const taskId of request.taskTags ?? []) {
-      add("getTaskTags", { task_id: taskId }, (raw) => {
+      add("getTaskTags", { task_id: taskId }, "taskTags", taskId, (raw) => {
         result.taskTags.set(taskId, decodeTaskTags(taskId, raw, this.#logger));
       });
     }
     for (const projectId of request.projectUsers ?? []) {
-      add("getProjectUsers", { project_id: projectId }, (raw) => {
+      add("getProjectUsers", { project_id: projectId }, "projectUsers", projectId, (raw) => {
         result.projectUsers.set(projectId, decodeProjectUsers(projectId, raw, this.#logger));
       });
     }
     for (const taskId of request.comments ?? []) {
-      add("getAllComments", { task_id: taskId }, (raw) => {
+      add("getAllComments", { task_id: taskId }, "comments", taskId, (raw) => {
         result.comments.set(taskId, decodeGetList<TaskComment>("getAllComments", raw, TaskCommentSchema, this.#logger));
       });
     }
     for (const taskId of request.subtasks ?? []) {
-      add("getAllSubtasks", { task_id: taskId }, (raw) => {
+      add("getAllSubtasks", { task_id: taskId }, "subtasks", taskId, (raw) => {
         result.subtasks.set(taskId, decodeGetList<Subtask>("getAllSubtasks", raw, SubtaskSchema, this.#logger));
       });
     }
@@ -819,7 +928,7 @@ export class KanboardHandler {
       const tasks = new Map<number, Task>();
       result.tasks = tasks;
       for (const taskId of request.tasks) {
-        add("getTask", { task_id: taskId }, (raw) => {
+        add("getTask", { task_id: taskId }, "tasks", taskId, (raw) => {
           tasks.set(taskId, this.#withTaskUrl(decodeGetSingle<Task>("getTask", raw, TaskSchema, this.#logger)));
         });
       }
@@ -830,18 +939,29 @@ export class KanboardHandler {
     const answers = await this.#apiClient.batch(calls);
     this.#logger.debug({ method: "readBatch", count: calls.length }, "readBatch OK");
 
-    const answered = new Set<number>();
-    for (const answer of answers) {
-      const entry = decoders.get(answer.index);
-      if (entry === undefined) continue;
-      if (!answer.ok) throw batchItemError(entry.method, answer.error);
-      entry.decode(answer.result);
-      answered.add(answer.index);
-    }
+    const byIndex = new Map(answers.map((answer) => [answer.index, answer]));
+    const failures: ReadBatchFailure[] = [];
     for (const call of calls) {
-      if (!answered.has(call.id)) {
-        throw new KanboardApiError(call.method, `${call.method}: no answer in the batch response`);
+      const entry = decoders.get(call.id);
+      if (entry === undefined) continue;
+      const answer = byIndex.get(call.id);
+      try {
+        if (answer === undefined) {
+          throw new KanboardApiError(call.method, `${call.method}: no answer in the batch response`);
+        }
+        if (!answer.ok) throw batchItemError(entry.method, answer.error);
+        entry.decode(answer.result);
+      } catch (err) {
+        failures.push({ list: entry.list, key: entry.key, error: err });
       }
+    }
+
+    const [first] = failures;
+    if (first !== undefined) {
+      if (typeof first.error === "object" && first.error !== null) {
+        READ_BATCH_OUTCOMES.set(first.error, { result, failures });
+      }
+      throw first.error;
     }
     return result;
   }

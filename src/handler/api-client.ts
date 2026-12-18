@@ -14,7 +14,9 @@
  * - Size of an answer: not limited by default (stdio). With `answerLimit` (HTTP
  *   transport) the body is read as a stream and counted: an answer above the
  *   limit, or one there is no room for, is dropped and fails the call, and is
- *   not asked for again
+ *   not asked for again. A body that stops arriving fails as the request would
+ *   have before its headers: a timeout as a timeout, a connection that breaks
+ *   off as a network error
  * - Retry policy: idempotent methods only (get*, search*, find*), max 2 retries
  * - Exponential backoff: [300ms, 900ms]
  * - HTTP error → typed error mapping (two levels: transport + JSON-RPC)
@@ -94,11 +96,18 @@ export interface ApiClientOptions {
  * the two it was, and is never asked for again by the retry logic: the same
  * answer would come back. `giveBack` is then told how many bytes had been
  * reserved for it; so it is for an answer that cannot be used for any other
- * reason (it broke off, its caller is gone, it is not JSON).
+ * reason (it broke off, it timed out, its caller is gone, it is not JSON).
+ *
+ * A body that stops arriving fails the call as the request would have before
+ * its headers came: the time limit of the attempt as a `TimeoutError`
+ * (`TIMEOUT`, not retried), a connection that breaks off as a network error
+ * (`UPSTREAM_ERROR`, retried for an idempotent method). A body that arrived
+ * whole and is not JSON fails as `Server returned non-JSON response`.
  *
  * The bytes of an answer that was taken stay reserved: whoever gave the limit
  * knows how long the data lives. Only a complete body is decoded and parsed.
- * Bytes are counted as fetch hands them out, that is after decompression.
+ * Bytes are counted as fetch hands them out, that is after decompression, and
+ * collected in one buffer that grows with them: never one object per chunk.
  */
 export interface AnswerLimit {
   /** Largest body of one answer, in bytes. */
@@ -110,6 +119,13 @@ export interface AnswerLimit {
   reserve: (bytes: number) => boolean;
   /** Called with the bytes reserved for an answer that was dropped. Optional. */
   giveBack?: (bytes: number) => void;
+  /**
+   * Called once for every answer of Kanboard with a 2xx status, before its
+   * body is read, also when the body is then dropped: Kanboard accepted the
+   * credentials of the call (wrong ones are answered with 401). Optional. The
+   * HTTP transport notes it for its access line.
+   */
+  accepted?: () => void;
 }
 
 // ---------------------------------------------------------------------------
@@ -201,7 +217,70 @@ const LOGGED_LOCATION_MAX_LENGTH = 500;
  */
 const DROPPED_ANSWERS = new WeakSet<KanboardApiError>();
 
+/** Of those, the errors of an answer that was larger than `maxBytes`: see {@link isAnswerTooLarge}. */
+const TOO_LARGE_ANSWERS = new WeakSet<KanboardApiError>();
+
+/**
+ * Whether `err` is the error of an answer that was dropped because it is
+ * larger than the `maxBytes` of its {@link AnswerLimit} (declared or counted),
+ * of a single call or of a batch. Not for an answer there was no room for, and
+ * never for an error built elsewhere with the same text.
+ *
+ * Delegated mode needs it: the answer to a task or project nobody may see can
+ * be dropped for its size where the answer for one that does not exist (403,
+ * `false`) is not, and the two must look alike (spec S32).
+ */
+export function isAnswerTooLarge(err: unknown): boolean {
+  return err instanceof KanboardApiError && TOO_LARGE_ANSWERS.has(err);
+}
+
 const BYTES_PER_MIB = 1024 * 1024;
+
+/** First size of the buffer an answer is collected in, unless its first chunk is larger. */
+const ANSWER_BUFFER_START_BYTES = 16 * 1024;
+
+/**
+ * The bytes of one answer, collected in ONE buffer that doubles when it is
+ * full, never beyond `maxBytes`. Not a list of the chunks as they came: a body
+ * may arrive one byte per chunk, and every chunk kept as an object of its own
+ * cost about two hundred bytes of heap per byte of answer (T16 check, finding
+ * C). Copying is linear in the answer: each byte is copied once on arrival and
+ * on average about once more when the buffer grows.
+ */
+class AnswerBytes {
+  readonly #maxBytes: number;
+  #buffer = new Uint8Array(0);
+  #length = 0;
+
+  public constructor(maxBytes: number) {
+    this.#maxBytes = maxBytes;
+  }
+
+  /** Add `chunk`. The caller has made sure that the answer stays within `maxBytes`. */
+  public append(chunk: Uint8Array): void {
+    const needed = this.#length + chunk.byteLength;
+    if (needed > this.#buffer.byteLength) {
+      let capacity = Math.max(this.#buffer.byteLength * 2, ANSWER_BUFFER_START_BYTES);
+      while (capacity < needed) capacity *= 2;
+      const grown = new Uint8Array(Math.max(needed, Math.min(capacity, this.#maxBytes)));
+      grown.set(this.#buffer.subarray(0, this.#length));
+      this.#buffer = grown;
+    }
+    this.#buffer.set(chunk, this.#length);
+    this.#length = needed;
+  }
+
+  /** The bytes so far, without a copy. */
+  public bytes(): Uint8Array {
+    return this.#buffer.subarray(0, this.#length);
+  }
+
+  /** Let go of the buffer. */
+  public clear(): void {
+    this.#buffer = new Uint8Array(0);
+    this.#length = 0;
+  }
+}
 
 /** A limit in bytes as an error text names it: in MiB when it is a whole number of them. */
 function formatLimit(bytes: number): string {
@@ -218,6 +297,7 @@ function answerTooLarge(methodCtx: string, limit: AnswerLimit): KanboardApiError
       "Narrow the request: use a search, or a smaller project scope.",
   );
   DROPPED_ANSWERS.add(err);
+  TOO_LARGE_ANSWERS.add(err);
   return err;
 }
 
@@ -656,7 +736,7 @@ export class ApiClient {
     }
 
     // With a limit the body is counted while it is read; without one, read as it always was.
-    if (this.#answerLimit !== undefined) return this.#readLimited(res, methodCtx, this.#answerLimit);
+    if (this.#answerLimit !== undefined) return this.#readLimited(res, methodCtx, this.#answerLimit, timeout);
 
     // Parse JSON body
     let parsed: unknown;
@@ -681,10 +761,21 @@ export class ApiClient {
    * is known instead of being read to its end.
    *
    * Every failure cancels what is left of the body and gives back the bytes
-   * reserved so far. An answer that broke off, or is not JSON, fails as it does
-   * without a limit; so does every answer of a client that was cancelled.
+   * reserved so far. A body that stops arriving fails as the request would have
+   * before its headers ({@link AnswerLimit}): `timeout` (the time limit of this
+   * attempt) as a `TimeoutError`, anything else as a network error. One that
+   * arrived whole and is not JSON fails as it does without a limit; every
+   * answer of a client that was cancelled fails as cancelled.
    */
-  async #readLimited(res: Response, methodCtx: string, limit: AnswerLimit): Promise<unknown> {
+  async #readLimited(
+    res: Response,
+    methodCtx: string,
+    limit: AnswerLimit,
+    timeout: AbortSignal,
+  ): Promise<unknown> {
+    // Kanboard answered with 2xx: it took the credentials, whatever becomes of the body.
+    limit.accepted?.();
+
     // Refused unread when it says itself that it is too large. (`null`, no header, counts as 0.)
     const declared = Number(res.headers.get("Content-Length"));
     if (Number.isFinite(declared) && declared > limit.maxBytes) {
@@ -694,36 +785,60 @@ export class ApiClient {
 
     const body = res.body as ReadableStream<Uint8Array> | null;
     const reader = body?.getReader();
-    const chunks: Uint8Array[] = [];
+    const answer = new AnswerBytes(limit.maxBytes);
     let reserved = 0;
     try {
       if (reader !== undefined) {
         for (;;) {
-          const { done, value } = await reader.read();
+          const { done, value } = await this.#nextChunk(reader, methodCtx, timeout);
           if (done) break;
           if (reserved + value.byteLength > limit.maxBytes) throw answerTooLarge(methodCtx, limit);
           if (!limit.reserve(value.byteLength)) throw noRoomForAnswer(methodCtx);
           reserved += value.byteLength;
-          chunks.push(value);
+          answer.append(value);
         }
       }
-      const bytes = Buffer.concat(chunks, reserved);
-      chunks.length = 0;
       // As `Response.json()` decodes: UTF-8, a byte order mark dropped, invalid bytes replaced.
-      return JSON.parse(new TextDecoder().decode(bytes)) as unknown;
+      const text = new TextDecoder().decode(answer.bytes());
+      answer.clear();
+      return JSON.parse(text) as unknown;
     } catch (err) {
-      chunks.length = 0;
+      answer.clear();
       void reader?.cancel().catch(() => undefined);
       if (reserved > 0) limit.giveBack?.(reserved);
       // A caller that is gone was cancelled, whatever else was wrong with the answer: its limit
       // may refuse every byte from the moment it went.
       if (this.#isCancelled()) throw this.#cancelledError(methodCtx, err);
-      if (err instanceof KanboardApiError && DROPPED_ANSWERS.has(err)) throw err;
+      // Dropped (too large, no room), timed out, broken off: each says so itself.
+      if (err instanceof KanboardApiError) throw err;
       throw new KanboardApiError(
         methodCtx,
         "Server returned non-JSON response",
         { code: -32700, cause: err },
       );
+    }
+  }
+
+  /**
+   * The next chunk of a body. A body that fails while it arrives fails the
+   * call as the request would have before its headers (`#doFetch`): when the
+   * time limit of the attempt has passed, as a `TimeoutError`; otherwise as a
+   * network error, which the retry logic treats as one.
+   */
+  async #nextChunk(
+    reader: ReadableStreamDefaultReader<Uint8Array>,
+    methodCtx: string,
+    timeout: AbortSignal,
+  ): Promise<Awaited<ReturnType<ReadableStreamDefaultReader<Uint8Array>["read"]>>> {
+    try {
+      return await reader.read();
+    } catch (err) {
+      if (timeout.aborted) {
+        throw new TimeoutError(methodCtx, `Request timed out after ${String(this.#defaultTimeoutMs)}ms`, { cause: err });
+      }
+      throw new KanboardApiError(methodCtx, `Network error: ${err instanceof Error ? err.message : String(err)}`, {
+        cause: err,
+      });
     }
   }
 

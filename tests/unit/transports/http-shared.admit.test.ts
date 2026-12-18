@@ -286,6 +286,23 @@ describe("foldUsername: what a MySQL-backed Kanboard may take for the same usern
   it.each([" lotse-svc", "lotse svc", "lotse-svc2", "lotse_svc", "lotse-sv"])("%j does not fold to lotse-svc", (name) => {
     expect(foldUsername(name)).not.toBe("lotse-svc");
   });
+
+  // T18 item 7 (native review of the admission primitives): invisible format characters (\p{Cf}).
+  it.each([
+    ["a soft hyphen", "lotse\u00ad-svc"],
+    ["a zero width space", "lotse-\u200bsvc"],
+    ["a zero width non-joiner", "lot\u200cse-svc"],
+    ["a zero width joiner", "lotse-svc\u200d"],
+    ["a word joiner", "\u2060lotse-svc"],
+    ["a zero width no-break space", "lotse\ufeff-svc"],
+    ["a left-to-right mark", "\u200elotse-svc"],
+    ["a right-to-left mark", "lotse-svc\u200f"],
+    ["a bidi embedding and its pop", "\u202alotse-svc\u202c"],
+    ["a bidi isolate and its pop", "lotse-\u2066svc\u2069"],
+    ["an upper-case name with several of them", "L\u00adOTSE-\u200bSVC\u200e"],
+  ])("removes %s: %j folds to lotse-svc", (_name, name) => {
+    expect(foldUsername(name)).toBe("lotse-svc");
+  });
 });
 
 describe("admit: another spelling of a listed delegate", () => {
@@ -299,6 +316,23 @@ describe("admit: another spelling of a listed delegate", () => {
 
     expect(result).toEqual({ ok: false, refusal: { status: 403, reason: "delegate_spelling", message: MESSAGE } });
     expect(identity).toEqual({ user: username, refused: "delegate_spelling" });
+  });
+
+  // T18 item 7: a listed name with an invisible character inserted. (U+FEFF is refused earlier, as credentials.)
+  it.each(["lotse\u00ad-svc", "lotse-\u200bsvc", "lot\u200cse-svc", "lotse-svc\u200d", "\u2060lotse-svc", "\u200elotse-svc", "lotse-svc\u200f", "\u202alotse-svc\u202c", "second-\u2066svc\u2069"])(
+    "%j, with an invisible format character: 403 delegate_spelling with and without the header",
+    (username) => {
+      for (const headers of [{}, { [ON_BEHALF_OF_HEADER]: "4711" }]) {
+        const { result, identity } = run({ ...headers, authorization: basic(username) }, ON);
+
+        expect(result).toEqual({ ok: false, refusal: { status: 403, reason: "delegate_spelling", message: MESSAGE } });
+        expect(identity).toEqual({ user: username, refused: "delegate_spelling" });
+      }
+    },
+  );
+
+  it("with delegation off, a name with an invisible character is an ordinary account as before", () => {
+    expect(run({ authorization: basic("lotse-\u200bsvc") }, OFF).result).toMatchObject({ ok: true, mode: "personal" });
   });
 
   it.each(SPELLINGS)("%j WITH the header: the same 403, and no acting user", (username) => {
