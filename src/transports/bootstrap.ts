@@ -2,11 +2,19 @@
  * Shared bootstrap factory for all transport layers.
  *
  * `bootstrap()` loads all configuration, constructs the KanboardHandler bundle,
- * builds an MCP `McpServer`, and registers all 39 tools. Each transport (stdio,
- * and the future HTTP transport) calls this once at startup.
+ * builds an MCP `McpServer`, and registers the tools. The stdio transport calls
+ * it once at startup. The HTTP transport does not: it builds a handler per
+ * request from the caller's credentials (`./http.ts`). Both use
+ * {@link buildMcpServer}.
  *
  * Transport-agnostic: does NOT bind any transport. Only constructs and wires
  * objects — callers decide which transport to connect.
+ *
+ * ### Read-only mode
+ * `KANBOARD_MCP_READ_ONLY=true` (the CLI's `--read-only` sets it) registers only
+ * the tools annotated `readOnlyHint: true`. Any value other than `"true"`,
+ * `"false"` or empty stops startup with a `ConfigError`, also in degraded mode:
+ * a typo must never silently leave the write tools on.
  *
  * ### Lazy credential validation (degraded mode)
  * `bootstrap()` NO LONGER refuses to start when credentials are missing. The
@@ -23,11 +31,15 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { Logger } from "pino";
 import { loadEnv, type ParsedEnv } from "../config/env.js";
+import { readEnvFlag } from "../config/http-env.js";
 import { createHandler, createDegradedBundle, type HandlerBundle } from "../handler/index.js";
 import { createLogger } from "../shared/logger.js";
 import { ConfigError } from "../shared/errors.js";
 import { KANBOARD_MCP_VERSION } from "../shared/constants.js";
-import { registerTools } from "../tools/index.js";
+import { registerTools, type RegisterToolsOptions, type ToolDeps } from "../tools/index.js";
+
+/** Server name reported in the MCP `initialize` result and by the HTTP health endpoint. */
+export const SERVER_NAME = "kanboard-mcp";
 
 // ---------------------------------------------------------------------------
 // BootstrapResult
@@ -63,6 +75,32 @@ export interface BootstrapResult {
    * {@link parsedEnv} is `null` and every {@link bundle} method throws this error.
    */
   configError: ConfigError | null;
+  /** Whether only the read tools are registered (`KANBOARD_MCP_READ_ONLY=true`). */
+  readOnly: boolean;
+}
+
+// ---------------------------------------------------------------------------
+// buildMcpServer
+// ---------------------------------------------------------------------------
+
+/**
+ * Create an MCP server with the tools registered.
+ *
+ * @param deps - Tool dependencies (handler, resolvers, logger, localConfig).
+ * @param version - Version reported in the `initialize` result.
+ * @param opts - Which tools to register; the HTTP transport passes
+ *   `{ localFiles: false, readOnly }`. Omitted: every tool.
+ * @returns A configured `McpServer` ready to be connected to a transport.
+ * @throws {Error} when a tool cannot be registered (e.g. no annotations).
+ */
+export function buildMcpServer(
+  deps: ToolDeps,
+  version: string,
+  opts?: RegisterToolsOptions,
+): McpServer {
+  const server = new McpServer({ name: SERVER_NAME, version });
+  registerTools(server, deps, opts);
+  return server;
 }
 
 // ---------------------------------------------------------------------------
@@ -71,16 +109,17 @@ export interface BootstrapResult {
 
 /**
  * Load configuration, build the handler bundle, create an `McpServer`, and
- * register all 39 Kanboard tools.
+ * register the Kanboard tools (all 39, or only the read tools in read-only mode).
  *
  * Order of operations (normal path):
+ * 0. `KANBOARD_MCP_READ_ONLY` — read first; an invalid value throws `ConfigError`.
  * 1. `loadEnv(env)` — validates env vars, throws `ConfigError` on failure.
  * 2. `createLogger(...)` — creates pino logger writing to stderr.
  * 3. `createHandler(parsedEnv, { logger })` — wires ApiClient + KanboardHandler
  *    + Resolvers. The KanboardConfig portion is projected from ParsedEnv.
- * 4. `new McpServer(...)` — creates a bare MCP server.
- * 5. `registerTools(server, deps)` — mounts all 39 tools on the server.
- * 6. Returns `{ server, bundle, logger, parsedEnv, configError: null }`.
+ * 4-5. `buildMcpServer(deps, version, { readOnly })` — creates the MCP server
+ *    and mounts the tools on it.
+ * 6. Returns `{ server, bundle, logger, parsedEnv, configError: null, readOnly }`.
  *
  * Degraded path: when step 1 throws a `ConfigError` (missing / invalid creds),
  * `bootstrap()` does NOT propagate it. Instead it emits a prominent stderr
@@ -100,6 +139,7 @@ export interface BootstrapResult {
  * @param env - Process environment object (defaults to `process.env`).
  * @returns Fully wired {@link BootstrapResult}. Never throws `ConfigError` for
  *   missing / invalid credentials — that is deferred to tool-call time.
+ * @throws {ConfigError} when `KANBOARD_MCP_READ_ONLY` is not `"true"`/`"false"`.
  * @throws Any non-`ConfigError` thrown by `loadEnv()` (genuinely unexpected).
  *
  * @example
@@ -111,6 +151,10 @@ export interface BootstrapResult {
  * ```
  */
 export function bootstrap(env: NodeJS.ProcessEnv = process.env): BootstrapResult {
+  // 0. Read-only mode. Not a credential: an invalid value stops startup instead
+  //    of degrading, so that a typo never leaves the write tools registered.
+  const readOnly = readEnvFlag(env, "KANBOARD_MCP_READ_ONLY");
+
   // 1. Load and validate env vars. On a ConfigError (missing / invalid creds)
   //    we fall through to DEGRADED mode instead of refusing to start, so that
   //    `initialize` and `tools/list` keep working for credential-less callers.
@@ -119,7 +163,7 @@ export function bootstrap(env: NodeJS.ProcessEnv = process.env): BootstrapResult
     parsedEnv = loadEnv(env);
   } catch (err: unknown) {
     if (err instanceof ConfigError) {
-      return bootstrapDegraded(err);
+      return bootstrapDegraded(err, readOnly);
     }
     // Genuinely unexpected — must still fail loudly.
     throw err;
@@ -141,21 +185,15 @@ export function bootstrap(env: NodeJS.ProcessEnv = process.env): BootstrapResult
     { logger },
   );
 
-  // 4. Build a bare McpServer with server identity.
-  const server = new McpServer({
-    name: "kanboard-mcp",
-    version: KANBOARD_MCP_VERSION,
-  });
-
-  // 5. Register all 39 tools on the server.
-  registerTools(server, {
-    handler: bundle.handler,
-    resolvers: bundle.resolvers,
-    logger,
-  });
+  // 4-5. Build the McpServer with server identity and register the tools.
+  const server = buildMcpServer(
+    { handler: bundle.handler, resolvers: bundle.resolvers, logger },
+    KANBOARD_MCP_VERSION,
+    { readOnly },
+  );
 
   // 6. Return the fully wired bundle.
-  return { server, bundle, logger, parsedEnv, configError: null };
+  return { server, bundle, logger, parsedEnv, configError: null, readOnly };
 }
 
 // ---------------------------------------------------------------------------
@@ -173,9 +211,10 @@ export function bootstrap(env: NodeJS.ProcessEnv = process.env): BootstrapResult
  * until the environment is fixed.
  *
  * @param configError - The `ConfigError` produced by `loadEnv()`.
+ * @param readOnly - Register only the read tools.
  * @returns A {@link BootstrapResult} with `parsedEnv: null` and `configError` set.
  */
-function bootstrapDegraded(configError: ConfigError): BootstrapResult {
+function bootstrapDegraded(configError: ConfigError, readOnly: boolean): BootstrapResult {
   // No parsedEnv → fall back to a default-level logger (info). `mode` is unknown.
   const logger = createLogger({ level: "info" });
 
@@ -191,18 +230,13 @@ function bootstrapDegraded(configError: ConfigError): BootstrapResult {
   // Degraded bundle: every method throws the ConfigError on invocation.
   const bundle = createDegradedBundle(configError);
 
-  // Build the server and register all tools — IDENTICAL to the normal path so
+  // Build the server and register the tools — IDENTICAL to the normal path so
   // tools/list returns the full, static tool surface.
-  const server = new McpServer({
-    name: "kanboard-mcp",
-    version: KANBOARD_MCP_VERSION,
-  });
+  const server = buildMcpServer(
+    { handler: bundle.handler, resolvers: bundle.resolvers, logger },
+    KANBOARD_MCP_VERSION,
+    { readOnly },
+  );
 
-  registerTools(server, {
-    handler: bundle.handler,
-    resolvers: bundle.resolvers,
-    logger,
-  });
-
-  return { server, bundle, logger, parsedEnv: null, configError };
+  return { server, bundle, logger, parsedEnv: null, configError, readOnly };
 }

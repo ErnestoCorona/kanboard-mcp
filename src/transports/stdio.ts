@@ -30,7 +30,8 @@ import { KANBOARD_MCP_VERSION } from "../shared/constants.js";
  *   `ConfigError` to tool-call time (lazy credential validation). Only genuinely
  *   unexpected boot errors are propagated to the caller.
  *
- * Transport selection in v1 is HARDCODED to stdio. http.ts is a phase-3 placeholder.
+ * stdio is the default transport; the CLI (`./main.ts`) starts `./http.ts`
+ * instead for `--transport http` or `KANBOARD_MCP_TRANSPORT=http`.
  *
  * @param env - Process environment object (defaults to `process.env`).
  * @returns A promise that resolves when the transport closes.
@@ -46,7 +47,7 @@ import { KANBOARD_MCP_VERSION } from "../shared/constants.js";
 export async function runStdio(env: NodeJS.ProcessEnv = process.env): Promise<void> {
   // 1. Bootstrap — loads env, wires handler, builds server, registers tools.
   //    parsedEnv is null when running in DEGRADED mode (credentials missing).
-  const { server, parsedEnv, logger } = bootstrap(env);
+  const { server, parsedEnv, logger, readOnly } = bootstrap(env);
 
   // 2. Startup banner — all fields go to stderr via pino; no credential material.
   //    Format: kanboard-mcp v<x.y.z> | node v22 | target=<host> | mode=<personal|app>
@@ -58,6 +59,8 @@ export async function runStdio(env: NodeJS.ProcessEnv = process.env): Promise<vo
         node: process.version,
         target: new URL(parsedEnv.url).host,
         mode: parsedEnv.mode,
+        // Only when on: the default banner stays exactly as before read-only mode existed.
+        ...(readOnly ? { read_only: true } : {}),
       },
       "starting stdio transport",
     );
@@ -71,6 +74,7 @@ export async function runStdio(env: NodeJS.ProcessEnv = process.env): Promise<vo
         version: KANBOARD_MCP_VERSION,
         node: process.version,
         degraded: true,
+        ...(readOnly ? { read_only: true } : {}),
       },
       "starting stdio transport in DEGRADED mode — tools are listable but every call will fail until credentials are fixed",
     );
