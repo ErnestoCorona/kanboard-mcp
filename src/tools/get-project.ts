@@ -5,7 +5,10 @@
  * Cross-field validation runs in the handler (NOT in the schema) so that
  * inputSchema remains a plain ZodObject — the MCP SDK only reads ZodObject.shape.
  * FR-04: wraps getProjectById | getProjectByName | getProjectByIdentifier.
- * Getter returning null → NOT_FOUND (thrown by handler).
+ * Getter returning null → NOT_FOUND (thrown by handler). By identifier or name
+ * Kanboard answers `false` both for a project that does not exist and for one
+ * the caller may not access: NOT_FOUND "Project not found or not accessible."
+ * (thrown by handler as well).
  */
 
 import { z } from "zod";
@@ -63,7 +66,8 @@ export const getProjectTool = {
   description:
     "Retrieve a single Kanboard project. Provide exactly one of: project_id (number), " +
     "project_identifier (short string like 'PRJ'), or project_name (full name). " +
-    "Returns the full project object. Returns NOT_FOUND when no match exists.",
+    "Returns { project } with absolute board/list URLs (never the project's public-access token). " +
+    "Returns NOT_FOUND when no match exists or the caller has no access to the project.",
   inputSchema: GetProjectInput,
   handler: async (raw: unknown, deps: ToolDeps): Promise<GetProjectResult> => {
     const parsed = GetProjectInput.safeParse(raw);

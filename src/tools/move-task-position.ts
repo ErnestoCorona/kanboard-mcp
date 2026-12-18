@@ -46,6 +46,8 @@ export type MoveTaskPositionInput = z.infer<typeof MoveTaskPositionInput>;
 export interface ToolDeps {
   handler: KanboardHandler;
   resolvers: Resolvers;
+  /** `false`: no .kanboard.yaml, no project cache; project_id / project_identifier required (HTTP). */
+  localConfig?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -94,6 +96,7 @@ export const moveTaskPositionTool = {
     const ctx = await resolveProjectContext(deps.handler, {
       ...(input.project_id !== undefined ? { explicitProjectId: input.project_id } : {}),
       ...(input.project_identifier !== undefined ? { explicitProjectIdentifier: input.project_identifier } : {}),
+      ...(deps.localConfig === false ? { localConfig: false } : {}),
     });
 
     const projectId = ctx.projectId;

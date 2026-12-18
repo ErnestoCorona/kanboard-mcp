@@ -43,6 +43,8 @@ export type CreateSwimlaneInput = z.infer<typeof CreateSwimlaneInput>;
 export interface ToolDeps {
   handler: KanboardHandler;
   resolvers: Resolvers;
+  /** `false`: no .kanboard.yaml, no project cache; project_id / project_identifier required (HTTP). */
+  localConfig?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -83,6 +85,7 @@ export const createSwimlaneTool = {
       ...(input.project_identifier !== undefined
         ? { explicitProjectIdentifier: input.project_identifier }
         : {}),
+      ...(deps.localConfig === false ? { localConfig: false } : {}),
     });
 
     const projectId = ctx.projectId;

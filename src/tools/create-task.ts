@@ -46,6 +46,8 @@ export type CreateTaskInput = z.infer<typeof CreateTaskInput>;
 export interface ToolDeps {
   handler: KanboardHandler;
   resolvers: Resolvers;
+  /** `false`: no .kanboard.yaml, no project cache; project_id / project_identifier required (HTTP). */
+  localConfig?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -76,6 +78,7 @@ export const createTaskTool = {
     const ctx = await resolveProjectContext(deps.handler, {
       ...(input.project_id !== undefined ? { explicitProjectId: input.project_id } : {}),
       ...(input.project_identifier !== undefined ? { explicitProjectIdentifier: input.project_identifier } : {}),
+      ...(deps.localConfig === false ? { localConfig: false } : {}),
     });
 
     const task_id = await deps.handler.createTask({

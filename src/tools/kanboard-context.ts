@@ -16,15 +16,25 @@
  *   The validation happens here, on the first tool call that consumes a project context.
  * - Identifier resolution: `getProjectByIdentifier` already throws NotFoundError when
  *   the identifier is unknown; that error is re-wrapped in ConfigError for consistency.
+ *   Kanboard itself answers `false` for an identifier it does not know AND for a project
+ *   the caller may not access; the handler reports that as NOT_FOUND "Project not found
+ *   or not accessible." (ProjectUnavailableError, not a NotFoundError), and it is passed
+ *   on unchanged: "does not exist" would claim more than Kanboard said.
  * - Caching: results are cached by resolved cwd string so repeated tool calls
  *   within the same process pay zero cost after the first resolution.
  * - Defaults: optional fields from .kanboard.yaml are merged regardless of
  *   whether project_id was explicit or yaml-sourced.
+ * - `localConfig: false` (HTTP transport, spec S12): no .kanboard.yaml is read,
+ *   the process-wide cache is neither read nor written (it would be shared by
+ *   callers with different credentials), the explicit project is validated on
+ *   every call, and project_id or project_identifier is required.
+ * - Project errors are `ProjectContextError` (a `ConfigError`): reason `missing`
+ *   or `not_found`, so a tool result reports VALIDATION_ERROR / NOT_FOUND.
  */
 
 import { resolveKanboardYaml } from "../config/kanboard-yaml.js";
 import type { KanboardYamlConfig } from "../config/kanboard-yaml.js";
-import { ConfigError, NotFoundError } from "../shared/errors.js";
+import { ConfigError, NotFoundError, ProjectContextError } from "../shared/errors.js";
 import type { KanboardHandler } from "../handler/kanboard.js";
 import { resolve } from "node:path";
 
@@ -58,9 +68,19 @@ export interface ProjectContextOptions {
   explicitProjectId?: number;
   /** Explicit project_identifier passed in tool args — wins over yaml. */
   explicitProjectIdentifier?: string;
-  /** Working directory to walk up from. Defaults to process.cwd(). */
+  /** Working directory to walk up from. Defaults to process.cwd(). Ignored when `localConfig` is false. */
   cwd?: string;
+  /**
+   * Use the local `.kanboard.yaml` and the process-wide cache. Default `true`
+   * (stdio). `false` (HTTP): explicit project_id / project_identifier only,
+   * validated on every call, nothing cached.
+   */
+  localConfig?: boolean;
 }
+
+/** Message of the `missing` error when `localConfig` is false. */
+const PROJECT_REQUIRED_MESSAGE =
+  "Cannot resolve project context: project_id or project_identifier is required.";
 
 // ---------------------------------------------------------------------------
 // Module-level cache
@@ -118,24 +138,72 @@ function extractDefaults(yamlConfig: KanboardYamlConfig | null | undefined): Res
  * @param handler    - KanboardHandler to call getProjectById.
  * @param projectId  - Numeric project id to validate.
  * @param sourceHint - Human-readable hint for the error message (e.g. "from .kanboard.yaml at /path").
+ * @param yamlHint   - Whether the error may point at .kanboard.yaml (false when it is not read).
  */
 async function validateProjectExists(
   handler: KanboardHandler,
   projectId: number,
   sourceHint: string,
+  yamlHint = true,
 ): Promise<void> {
   try {
     await handler.getProjectById(projectId);
   } catch (err) {
     if (NotFoundError.is(err)) {
-      throw new ConfigError(
+      throw new ProjectContextError(
+        "not_found",
         `Project ID ${String(projectId)} (${sourceHint}) does not exist on the Kanboard server. ` +
-          `Check the project_id or update your .kanboard.yaml.`,
+          (yamlHint ? `Check the project_id or update your .kanboard.yaml.` : `Check the project_id.`),
         { projectId, sourceHint },
       );
     }
     throw err;
   }
+}
+
+/**
+ * Resolve an explicit project_identifier to its project (existence is validated
+ * by the lookup itself). NotFoundError → ProjectContextError("not_found").
+ */
+async function projectIdForExplicitIdentifier(
+  handler: KanboardHandler,
+  identifier: string,
+): Promise<number> {
+  try {
+    const project = await handler.getProjectByIdentifier(identifier);
+    return project.id;
+  } catch (err) {
+    if (NotFoundError.is(err)) {
+      throw new ProjectContextError(
+        "not_found",
+        `Project identifier "${identifier}" (passed as project_identifier argument) ` +
+          `does not exist on the Kanboard server. Check your project_identifier arg.`,
+        { identifier, sourceHint: "project_identifier argument" },
+      );
+    }
+    throw err;
+  }
+}
+
+/**
+ * `localConfig: false` path: explicit arguments only, no .kanboard.yaml, no
+ * cache. Every call validates the project through the caller's own handler.
+ */
+async function resolveWithoutLocalConfig(
+  handler: KanboardHandler,
+  opts: ProjectContextOptions,
+): Promise<ResolvedProjectContext> {
+  if (opts.explicitProjectId !== undefined) {
+    await validateProjectExists(handler, opts.explicitProjectId, "passed as project_id argument", false);
+    return { projectId: opts.explicitProjectId, yamlPath: null, defaults: {} };
+  }
+
+  if (opts.explicitProjectIdentifier !== undefined) {
+    const projectId = await projectIdForExplicitIdentifier(handler, opts.explicitProjectIdentifier);
+    return { projectId, yamlPath: null, defaults: {} };
+  }
+
+  throw new ProjectContextError("missing", PROJECT_REQUIRED_MESSAGE);
 }
 
 // ---------------------------------------------------------------------------
@@ -157,16 +225,25 @@ async function validateProjectExists(
  * Results are cached per (cwd, source, id/identifier) for the process lifetime.
  * The validation getProjectById call is thus made ONCE per unique project context.
  *
+ * With `opts.localConfig === false` only steps 1 and 2 apply, without yaml
+ * defaults and without the cache; step 4 then names project_id /
+ * project_identifier and never the server's working directory.
+ *
  * @param handler - KanboardHandler, used for identifier resolution and existence validation.
- * @param opts    - Resolution options (explicit args and/or cwd override).
+ * @param opts    - Resolution options (explicit args, cwd override, localConfig).
  * @returns       - Resolved `{projectId, yamlPath, defaults}`.
- * @throws {ConfigError}    when no context can be resolved, or when project does not exist (FR-30).
- * @throws {NotFoundError}  when `getProjectByIdentifier` finds no match (propagated as ConfigError).
+ * @throws {ProjectContextError} (a ConfigError) when no context can be resolved (`missing`)
+ *   or when the project does not exist (`not_found`, FR-30).
+ * @throws {ConfigError} when .kanboard.yaml is unreadable or invalid.
  */
 export async function resolveProjectContext(
   handler: KanboardHandler,
   opts?: ProjectContextOptions,
 ): Promise<ResolvedProjectContext> {
+  if (opts?.localConfig === false) {
+    return resolveWithoutLocalConfig(handler, opts);
+  }
+
   const resolvedCwd = resolve(opts?.cwd ?? process.cwd());
 
   // ── 1. Explicit project_id ──────────────────────────────────────────────
@@ -208,23 +285,11 @@ export async function resolveProjectContext(
     const explicitIdentifier = opts.explicitProjectIdentifier;
     const promise = (async (): Promise<ResolvedProjectContext> => {
       // getProjectByIdentifier throws NotFoundError if not found — existence is validated implicitly.
-      let project;
-      try {
-        project = await handler.getProjectByIdentifier(explicitIdentifier);
-      } catch (err) {
-        if (NotFoundError.is(err)) {
-          throw new ConfigError(
-            `Project identifier "${explicitIdentifier}" (passed as project_identifier argument) ` +
-              `does not exist on the Kanboard server. Check your project_identifier arg.`,
-            { identifier: explicitIdentifier, sourceHint: "project_identifier argument" },
-          );
-        }
-        throw err;
-      }
+      const projectId = await projectIdForExplicitIdentifier(handler, explicitIdentifier);
 
       const yaml = resolveKanboardYaml(resolvedCwd);
       return {
-        projectId: project.id,
+        projectId,
         yamlPath: yaml?.path ?? null,
         defaults: extractDefaults(yaml?.config),
       };
@@ -283,7 +348,8 @@ export async function resolveProjectContext(
           project = await handler.getProjectByIdentifier(identifier);
         } catch (err) {
           if (NotFoundError.is(err)) {
-            throw new ConfigError(
+            throw new ProjectContextError(
+              "not_found",
               `Project identifier "${identifier}" (from .kanboard.yaml at ${yamlPath}) ` +
                 `does not exist on the Kanboard server. Update .kanboard.yaml or pass project_id explicitly.`,
               { identifier, sourceHint: `from .kanboard.yaml at ${yamlPath}` },
@@ -313,7 +379,8 @@ export async function resolveProjectContext(
 
   // ── 4. Nothing found ────────────────────────────────────────────────────
 
-  throw new ConfigError(
+  throw new ProjectContextError(
+    "missing",
     "Cannot resolve project context. " +
       "Pass project_id explicitly OR create a .kanboard.yaml file in your project root " +
       `(walk-up started from: ${resolvedCwd}).`,
