@@ -1,114 +1,195 @@
 # Tools reference
 
-Kanboard MCP exposes **39 tools across 9 groups**. Every tool input is validated by a strict Zod schema before any HTTP call. Every output is parsed and reshaped into a stable, type-safe contract — Kanboard's per-version response shape variations are absorbed at the boundary.
+Kanboard MCP exposes **41 tools across 9 groups**: 13 read-only, 28 writing. Every tool input is validated by a strict Zod schema before any HTTP call. Every output is parsed and reshaped into a stable, type-safe contract — Kanboard's per-version response shape variations are absorbed at the boundary.
 
 This page lists every tool, its required inputs, the optional inputs you'll actually use, and any special semantics. For the canonical schema (every optional field, every refinement), see `src/tools/<tool-name>.ts` — those files are the source of truth.
 
 ## Conventions
 
+- **Access** — `read-only`: the tool only reads from Kanboard (MCP annotation `readOnlyHint: true`); these are the only tools registered with `KANBOARD_MCP_READ_ONLY=true` / `--read-only`. `writing`: the tool changes Kanboard. `writing, destructive`: it removes or overwrites something (`destructiveHint: true`).
 - **Required** — must be present, otherwise validation fails before any HTTP call.
 - **Common optional** — the optional fields you'll actually reach for. Most tools accept additional Kanboard-specific fields; check the source for the full list.
-- **Destructive** — tools that delete or remove data refuse to execute without `confirmation: true` in the input. This is enforced at the schema layer.
-- **Project context** — for tools that accept `project_id`, the value can be omitted if `.kanboard.yaml` resolves it via walk-up. Explicit input always wins.
+- **Confirm-gated** — tools that delete or remove data refuse to execute without `confirm: true` in the input. This is enforced at the schema layer.
+- **Project context** — for tools that accept `project_id`, the value can be omitted if `.kanboard.yaml` resolves it via walk-up (stdio only; over HTTP `project_id` or `project_identifier` is required). Explicit input always wins.
+- **Paging** — every list tool takes `limit` and `offset` and returns `total`. Without `limit`, a list returns its default page over HTTP and the whole list over stdio; see [Read results](#read-results).
 
 ---
 
 ## Project Management (8 tools)
 
-| Tool | Required | Common optional | Notes |
-|------|----------|-----------------|-------|
-| `list_projects` | — | — | Returns projects the authenticated user can access |
-| `get_project` | `project_id` **or** `project_identifier` | — | Either lookup style works |
-| `create_project` | `name` | `identifier`, `description`, `owner_id` | |
-| `update_project` | `project_id` | `name`, `description`, `is_active`, `start_date`, `end_date`, `email` | Partial update — only fields you pass are changed |
-| `delete_project` | `project_id`, `confirmation: true` | — | **Destructive** |
-| `add_project_user` | `project_id`, `user_id`, `role` | — | `role` ∈ `project-manager`, `project-member`, `project-viewer` |
-| `remove_project_user` | `project_id`, `user_id`, `confirmation: true` | — | **Destructive** |
-| `list_project_users` | `project_id` | — | Returns members and their roles |
+| Tool | Access | Required | Common optional | Notes |
+|------|--------|----------|-----------------|-------|
+| `list_projects` | read-only | — | `limit` (default 100 over HTTP; all over stdio), `offset` | Projects the authenticated user is a member of: `{ projects, total, limit, offset }` |
+| `get_project` | read-only | exactly one of `project_id`, `project_identifier`, `project_name` | — | `{ project }` |
+| `create_project` | writing | `name` | `identifier`, `description`, `owner_id` | |
+| `update_project` | writing, destructive | `project_id` | `name`, `description`, `is_active`, `start_date`, `end_date`, `email` | Partial update — only fields you pass are changed |
+| `delete_project` | writing, destructive | `project_id`, `confirm: true` | — | Confirm-gated |
+| `add_project_user` | writing | `project_id`, `user_id`, `role` | — | `role` ∈ `project-manager`, `project-member`, `project-viewer` |
+| `remove_project_user` | writing, destructive | `project_id`, `user_id`, `confirm: true` | — | Confirm-gated |
+| `list_project_users` | read-only | `project_id` | `limit` (default 100 over HTTP; all over stdio), `offset` | `{ users: [{ user_id, username }], total, limit, offset }`; `username` holds Kanboard's display name (full name, or the login without one) |
+
+Project results never contain the project's public-access `token`, nor the `public_board` / feed URLs that embed it. `url` is `{ board, list }`, both absolute.
 
 ## Column Management (5 tools)
 
-| Tool | Required | Common optional | Notes |
-|------|----------|-----------------|-------|
-| `list_columns` | `project_id` | — | Returns columns ordered by position |
-| `create_column` | `project_id`, `title` | `task_limit`, `description` | New column appends to the end |
-| `update_column` | `column_id` | `title`, `task_limit`, `description` | Partial update |
-| `move_column` | `project_id`, `column_id`, `position` | — | `position` is 1-based |
-| `delete_column` | `column_id`, `confirmation: true` | — | **Destructive** — also deletes tasks in that column on the Kanboard side |
+| Tool | Access | Required | Common optional | Notes |
+|------|--------|----------|-----------------|-------|
+| `list_columns` | read-only | `project_id` | `limit` (default 100 over HTTP; all over stdio), `offset` | `{ columns, total, limit, offset }` ordered by position |
+| `create_column` | writing | `project_id`, `title` | `task_limit`, `description` | New column appends to the end |
+| `update_column` | writing, destructive | `column_id` | `title`, `task_limit`, `description` | Partial update |
+| `move_column` | writing | `column_id`, `position` | — | `position` is 1-based |
+| `delete_column` | writing, destructive | `column_id`, `confirm: true` | — | Confirm-gated — also deletes tasks in that column on the Kanboard side |
 
 ## Swimlane Management (5 tools)
 
-| Tool | Required | Common optional | Notes |
-|------|----------|-----------------|-------|
-| `list_swimlanes` | `project_id` | — | Includes the default swimlane |
-| `create_swimlane` | `project_id`, `name` | `description` | |
-| `update_swimlane` | `swimlane_id` | `name`, `description`, `is_active` | Partial update |
-| `move_swimlane` | `project_id`, `swimlane_id`, `position` | — | `position` is 1-based |
-| `delete_swimlane` | `swimlane_id`, `confirmation: true` | — | **Destructive** |
+| Tool | Access | Required | Common optional | Notes |
+|------|--------|----------|-----------------|-------|
+| `list_swimlanes` | read-only | `project_id` | `limit` (default 100 over HTTP; all over stdio), `offset` | Active swimlanes, `{ swimlanes, total, limit, offset }` |
+| `create_swimlane` | writing | `project_id`, `name` | `description` | |
+| `update_swimlane` | writing, destructive | `swimlane_id` | `name`, `description`, `is_active` | Partial update |
+| `move_swimlane` | writing | `project_id`, `swimlane_id`, `position` | — | `position` is 1-based |
+| `delete_swimlane` | writing, destructive | `swimlane_id`, `confirm: true` | — | Confirm-gated |
 
-## Task Management (10 tools)
+## Task Management (11 tools)
 
-| Tool | Required | Common optional | Notes |
-|------|----------|-----------------|-------|
-| `list_tasks` | `project_id` | `status_id` (default `1` = open; `0` = closed) | |
-| `get_task` | `task_id` | — | Returns the full task object including dates, swimlane, column, owner, score |
-| `create_task` | `project_id`, `title` | `column_id`, `swimlane_id`, `owner_id`, `category_id`, `color_id`, `priority` (0–3), `description`, `date_due`, `tags` (array of strings), `score`, `reference` | All defaults from `.kanboard.yaml` apply when fields are omitted |
-| `update_task` | `task_id` | Same fields as `create_task` plus `is_active` | Partial update — moves columns, reassigns owners, edits content |
-| `delete_task` | `task_id`, `confirmation: true` | — | **Destructive** |
-| `close_task` | `task_id` | — | Sets `is_active=0` — archives off the active board, preserved (not deleted). Reversible via `reopen_task` |
-| `reopen_task` | `task_id` | — | Sets `is_active=1` — restores a closed task to the active board. Inverse of `close_task` |
-| `move_task_position` | `project_id`, `task_id`, `column_id`, `position`, `swimlane_id` | — | `position` is 1-based within the destination column |
-| `list_my_tasks` | — | — | Tasks assigned to the authenticated user; empty in app mode |
-| `list_overdue_tasks` | — | `project_id` (to scope) | Tasks with `date_due` in the past and `is_active=true` |
+| Tool | Access | Required | Common optional | Notes |
+|------|--------|----------|-----------------|-------|
+| `search_tasks` | read-only | `query`; `project_id` / `project_identifier`, or `all_projects: true` | `assigned_to_me`, `limit` (default 25 over HTTP; all over stdio), `offset` | Kanboard search syntax; see [below](#search_tasks) |
+| `list_tasks` | read-only | `project_id` | `status_id` (default `1` = open; `0` = closed), `limit` (default 25 over HTTP; all over stdio), `offset` | `{ tasks, project_id, status_id, total, limit, offset }` |
+| `get_task` | read-only | `task_id` | `include`: `["comments"]`, `["subtasks"]` or both | The task (see [Task results](#task-results)); with `include`, also `comments` (first 25, as `list_comments` returns them) and `subtasks` (first 100), in the same call |
+| `list_my_tasks` | read-only | — | `limit` (default 25 over HTTP; all over stdio), `offset` | Open tasks assigned to the authenticated user (`assignee:me status:open`); in app mode the `jsonrpc` user's |
+| `list_overdue_tasks` | read-only | — | `scope` (`mine` default, `all` admin-only, `project`), `project_id`, `limit` (default 25 over HTTP; all over stdio), `offset` | Open tasks whose due date has passed |
+| `create_task` | writing | `project_id`, `title` | `column_id`, `swimlane_id`, `owner_id`, `category_id`, `color_id`, `priority` (0–3), `description`, `date_due`, `tags` (array of strings), `score`, `reference` | All defaults from `.kanboard.yaml` apply when fields are omitted |
+| `update_task` | writing, destructive | `task_id` | Same fields as `create_task` plus `is_active` | Partial update — moves columns, reassigns owners, edits content |
+| `delete_task` | writing, destructive | `task_id`, `confirm: true` | — | Confirm-gated |
+| `close_task` | writing | `task_id` | — | Sets `is_active=0` — archives off the active board, preserved (not deleted). Reversible via `reopen_task` |
+| `reopen_task` | writing | `task_id` | — | Sets `is_active=1` — restores a closed task to the active board. Inverse of `close_task` |
+| `move_task_position` | writing | `project_id`, `task_id`, `column_id`, `position`, `swimlane_id` | — | `position` is 1-based within the destination column |
+
+### `search_tasks`
+
+- `query` (required, 1–500 characters, trimmed) is sent to Kanboard's `searchTasks` unchanged: `status:open`, `status:closed`, `assignee:<name>`, `assignee:me`, `creator:<name>`, `due:<today`, `column:"In progress"`, `swimlane:<name>`, `category:<name>`, `tag:<name>`, `id:<n>`, or free text matched against the title. Kanboard always restricts the search to the given project.
+- One project: `project_id` or `project_identifier` (or `.kanboard.yaml` in stdio). All your projects: `all_projects: true` — searches every project returned by `getMyProjects`, **at most 20**; with more, the call fails with `VALIDATION_ERROR` and asks for a project. `all_projects` cannot be combined with `project_id` / `project_identifier` (`VALIDATION_ERROR`).
+- `assigned_to_me: true` keeps the tasks whose `owner_id` is your own user id (from `getMe`), after the search; the query is not rewritten.
+- Result: `{ tasks, total, limit, offset, project_id, query }` (`project_id` is `null` with `all_projects`). Without `limit`: the first 25 matches over HTTP, every match over stdio (`limit: null`), as for every other list.
 
 ## Batch Operations (1 tool)
 
-| Tool | Required | Common optional | Notes |
-|------|----------|-----------------|-------|
-| `create_tasks_batch` | `project_id`, `tasks` (array, 1–100) | — | All-or-nothing **input validation**; **per-task** result reporting from Kanboard. See [The batch architecture](../explanation/the-batch-architecture.md) |
+| Tool | Access | Required | Common optional | Notes |
+|------|--------|----------|-----------------|-------|
+| `create_tasks_batch` | writing | `project_id`, `tasks` (array, 1–100) | — | All-or-nothing **input validation**; **per-task** result reporting from Kanboard. See [The batch architecture](../explanation/the-batch-architecture.md) |
 
 Each entry in `tasks[]` accepts the same fields as `create_task` minus `project_id` (which is shared at the top level).
 
 ## Subtask Management (4 tools)
 
-| Tool | Required | Common optional | Notes |
-|------|----------|-----------------|-------|
-| `list_subtasks` | `task_id` | — | Returns subtasks ordered by position |
-| `create_subtask` | `task_id`, `title` | `user_id`, `time_estimated`, `time_spent`, `status` | |
-| `update_subtask` | `subtask_id`, `task_id` | `title`, `status`, `user_id`, `time_estimated`, `time_spent` | `status` ∈ `0` (todo), `1` (in progress), `2` (done) |
-| `delete_subtask` | `subtask_id`, `task_id`, `confirmation: true` | — | **Destructive** |
+| Tool | Access | Required | Common optional | Notes |
+|------|--------|----------|-----------------|-------|
+| `list_subtasks` | read-only | `task_id` | `limit` (default 100 over HTTP; all over stdio), `offset` | `{ subtasks, task_id, total, limit, offset }` ordered by position |
+| `create_subtask` | writing | `task_id`, `title` | `user_id`, `time_estimated`, `time_spent`, `status` | |
+| `update_subtask` | writing, destructive | `subtask_id`, `task_id` | `title`, `status`, `user_id`, `time_estimated`, `time_spent` | `status` ∈ `0` (todo), `1` (in progress), `2` (done) |
+| `delete_subtask` | writing, destructive | `subtask_id`, `task_id`, `confirm: true` | — | Confirm-gated |
 
-## Comment Management (3 tools)
+## Comment Management (4 tools)
 
-| Tool | Required | Common optional | Notes |
-|------|----------|-----------------|-------|
-| `create_comment` | `task_id`, `content` | `user_id` | In app mode, `user_id` is ignored — comment is authored by `jsonrpc` |
-| `update_comment` | `comment_id`, `content` | — | Kanboard restricts edits to the comment's author |
-| `delete_comment` | `comment_id`, `confirmation: true` | — | **Destructive** |
+| Tool | Access | Required | Common optional | Notes |
+|------|--------|----------|-----------------|-------|
+| `list_comments` | read-only | `task_id` | `limit` (default 25 over HTTP; all over stdio), `offset` | `{ comments, total, limit, offset, task_id }`, oldest first; see [below](#list_comments) |
+| `create_comment` | writing | `task_id`, `content` | `user_id` | In app mode, `user_id` is ignored — comment is authored by `jsonrpc` |
+| `update_comment` | writing, destructive | `comment_id`, `content` | — | Kanboard restricts edits to the comment's author |
+| `delete_comment` | writing, destructive | `comment_id`, `confirm: true` | — | Confirm-gated |
+
+### `list_comments`
+
+Each comment: `{ id, task_id, user_id, username, name, date_creation, date_modification, comment }`. `name` is the author's display name (full name, or the username without one); `user_id`, `username` and `name` are `null` for a comment without an author. Dates are ISO 8601. The author's e-mail and avatar path are never returned.
+
+Kanboard filters comments by your application role: an `app-user` sees only comments with visibility `app-user`, an `app-manager` all but `app-admin`. Hidden comments are not in `comments` nor in `total` (the task's `nb_comments` counts all of them).
 
 ## Attachment Management (2 tools)
 
-| Tool | Required | Common optional | Notes |
-|------|----------|-----------------|-------|
-| `attach_file_to_task` | `task_id`, `filename`, exactly one of `file_path` (string) or `blob_base64` (string) | — | 5 MB hard cap, enforced at the schema layer before any read or upload |
-| `delete_task_file` | `file_id`, `confirmation: true` | — | **Destructive** |
+| Tool | Access | Required | Common optional | Notes |
+|------|--------|----------|-----------------|-------|
+| `attach_file_to_task` | writing | `task_id`, `filename`, exactly one of `file_path` (string) or `blob_base64` (string) | — | 5 MB hard cap, enforced at the schema layer before any read or upload. Not registered over HTTP (it reads the server's disk) |
+| `delete_task_file` | writing, destructive | `file_id`, `confirm: true` | — | Confirm-gated |
 
 ## Lookups (1 tool)
 
-| Tool | Required | Common optional | Notes |
-|------|----------|-----------------|-------|
-| `list_categories` | `project_id` | — | Returns the categories defined in the project's settings |
+| Tool | Access | Required | Common optional | Notes |
+|------|--------|----------|-----------------|-------|
+| `list_categories` | read-only | `project_id` | `limit` (default 100 over HTTP; all over stdio), `offset` | `{ categories, total, limit, offset }` |
 
 ---
 
-## A note on `confirmation: true`
+## Read results
 
-Every `delete_*` and `remove_*` tool requires the literal value `true` in a top-level `confirmation` field of the input. The Zod schema enforces it — without that field, the tool refuses to run and returns a structured error. Two reasons:
+### Paging
+
+Every list tool takes `limit` (1–100) and `offset` (≥ 0, default 0) and returns `total`, `limit` and `offset` next to its list. Kanboard's API has no paging: the server fetches the full list and returns a slice of it; `total` is the size of the full list. An `offset` past the end returns an empty list with the `total`. `limit` 0 or 101 is rejected. Task lists are sorted by task id, ascending.
+
+Without `limit`, the default depends on the transport:
+
+| Transport | List called without `limit` |
+|-----------|-----------------------------|
+| HTTP | One page: 25 items for task and comment lists (`search_tasks`, `list_tasks`, `list_my_tasks`, `list_overdue_tasks`, `list_comments`), 100 for every other list. The result's `limit` is that default; more pages exist while `offset + limit < total`. |
+| stdio | The whole list from `offset`, as in 0.3.6 (a project with thousands of tasks comes back whole). The result's `limit` is `null`. |
+
+With `limit`, both transports return the same page. `get_task` `include` keeps fixed caps in both transports: the first 25 comments and the first 100 subtasks.
+
+The text content of every read tool is the JSON of its structured result.
+
+### Task results
+
+`get_task`, `list_tasks`, `list_my_tasks`, `list_overdue_tasks` and `search_tasks` return tasks with:
+
+- every task field: `id`, `project_id`, `title`, `description`, `status`, `column_id`, `swimlane_id`, `owner_id`, `creator_id`, `category_id`, `color_id`, `position`, `priority`, `score`, `reference`, `tags`, `date_creation`, `date_modification`, `date_due`, `date_started`, `date_moved`, `date_completed` (ISO 8601 or `null`), `url`;
+- the names next to the ids: `project_name`, `column_name`, `swimlane_name`, `category_name`, `owner_username`, `owner_name`, `creator_username`, `creator_name` (`null` when the id is unset). `*_name` is the name Kanboard displays: the full name, or the username when the user has none. `creator_username` is only known when the creator is also the assignee of a task in the same result (Kanboard's API gives a normal user no way to look up another user's login); otherwise it is `null` and `creator_name` comes from the project's member list;
+- the counters `nb_comments`, `nb_subtasks`, `nb_completed_subtasks`, `time_estimated`, `time_spent`;
+- `tags`: the task's tag names (from `getTaskTags`).
+
+No result contains an e-mail address.
+
+### Absolute URLs
+
+`url` of a task and `url.board` / `url.list` of a project are always absolute. Kanboard's own value is kept when it is an absolute `http(s)` URL (Kanboard builds it from its `application_url` setting); when Kanboard returns none (search results, overdue rows) or a relative one, the server builds it from `KANBOARD_URL`:
+
+- task: `<KANBOARD_URL>/?controller=TaskViewController&action=show&task_id=<id>&project_id=<project_id>`
+- project: `<KANBOARD_URL>/?controller=BoardViewController&action=show&project_id=<id>` (board) and `…controller=TaskListController…` (list)
+
+Note: a Kanboard without `application_url` builds its own URLs on `http://localhost/`; set `application_url` in Kanboard's settings.
+
+### Kanboard calls per tool call
+
+"Project check" is the `getProjectById` / `getProjectByIdentifier` call that validates the project (once per process in stdio, on every call over HTTP). A "batch" is one JSON-RPC batch request (one HTTP round trip); no batch is sent for an empty page.
+
+The enrichment batch of a task list stays bounded however long the list is (an unpaged stdio list can hold thousands of tasks): one `searchTasks "id:..."` item asks for at most 100 ids, and one batch carries at most 500 items. A larger enrichment is split into `ceil(items / 500)` batches, sent one after the other; a failed item in any of them fails the tool call. For N tasks:
+
+- tasks read by id (`get_task`, `list_tasks`, `list_overdue_tasks`): items = `ceil(N_p / 100)` `searchTasks` per project p + N `getTaskTags` + one `getProjectUsers` per project that needs it;
+- `searchTasks` rows (`search_tasks`, `list_my_tasks`): items = N `getTaskTags` + one `getProjectUsers` per project that needs it.
+
+Example: `list_tasks` over 250 tasks of one project = 3 + 250 items, 1 batch; over 1000 tasks = 10 + 1000 items, 3 batches. A page over HTTP (at most 100 tasks) is always 1 batch.
+
+| Tool | Round trips |
+|------|-------------|
+| `get_task` | `getTask` + 1 batch (`searchTasks "id:<id>"`, `getTaskTags`, `getProjectUsers` when needed, the included comments / subtasks) |
+| `list_tasks` | project check + `getAllTasks` + 1 batch (`searchTasks` by the page's ids, `getTaskTags` per task, `getProjectUsers` when needed) |
+| `list_my_tasks` | project check + `searchTasks` + 1 batch (`getTaskTags` per task, `getProjectUsers` when needed) |
+| `list_overdue_tasks` | (project check) + the overdue call + 1 batch (`searchTasks` by ids per project, `getTaskTags` per task, `getProjectUsers` when needed) |
+| `search_tasks` | project check + `searchTasks` + 1 batch; `getMe` once per handler with `assigned_to_me`. `all_projects`: `getMyProjects` + 1 batch of `searchTasks` + 1 batch |
+| `list_comments`, `list_projects`, `get_project`, `list_subtasks` | 1 |
+| `list_columns`, `list_categories`, `list_swimlanes`, `list_project_users` | project check + 1 |
+
+`getProjectUsers` is needed for a project when a task of the page has a creator who is not an assignee of the result.
+
+---
+
+## A note on `confirm: true`
+
+Every `delete_*` tool and `remove_project_user` requires the literal value `true` in a top-level `confirm` field of the input. The Zod schema enforces it — without that field, the tool refuses to run and returns a structured error. Two reasons:
 
 1. **Agent misfires.** LLMs occasionally misinterpret a prompt and fire a destructive call. Requiring an explicit confirmation gives the agent (and you, in the loop) a chance to catch it.
 2. **No-recovery operations.** Most destructive operations are not recoverable from the API side. The schema-layer check is cheaper than a Kanboard backup.
 
-This is a **schema-layer** check, not a runtime hint. It cannot be bypassed by setting `confirmation: false` or omitting the field — both fail validation.
+This is a **schema-layer** check, not a runtime hint. It cannot be bypassed by setting `confirm: false` or omitting the field — both fail validation.
 
 ## See also
 

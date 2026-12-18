@@ -32,7 +32,17 @@ COPY --from=builder --chown=node:node /app/dist ./dist
 
 USER node
 
-# The MCP transport is stdio — the client (Claude Code, Cursor, etc.) invokes
-# `docker run -i` and pipes JSON-RPC frames through stdin/stdout. Logs go to
-# stderr, so the protocol channel stays clean.
+# Port of the HTTP transport (KANBOARD_MCP_HTTP_PORT, default 3001). Only used
+# when the container is started with `--transport http`; the stdio default
+# below listens on no port.
+EXPOSE 3001
+
+# The default transport is stdio — the client (Claude Code, Cursor, etc.)
+# invokes `docker run -i` and pipes JSON-RPC frames through stdin/stdout. Logs
+# go to stderr, so the protocol channel stays clean.
+#
+# HTTP transport: append `--transport http` to `docker run` (arguments after the
+# image name reach this entrypoint) and set KANBOARD_MCP_HTTP_HOST=0.0.0.0.
+# There is deliberately no HEALTHCHECK here: it would always fail for stdio
+# users. Declare one on /healthz in Compose instead (docs/how-to/deploy-http-transport.md).
 ENTRYPOINT ["node", "dist/index.js"]

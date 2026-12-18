@@ -13,6 +13,7 @@ Kanboard MCP supports two authentication modes: **personal** (the default) and *
 | A Slack bot the team uses | **Application** |
 | A long-running shared agent on a server | **Application** |
 | A fork running integration tests against your sandbox | **Application** (cleaner audit log) |
+| A shared server over HTTP, used by several people or an assistant | **Personal**, per request (see [HTTP: credentials per request](#http-credentials-per-request)) |
 
 If a human can be blamed for what happens, use personal. If no human owns the action, use application.
 
@@ -54,6 +55,23 @@ In personal mode, `list_my_tasks` returns tasks assigned to the named user.
 
 In app mode, `list_my_tasks` returns nothing meaningful — the `jsonrpc` user is never assigned tasks. We don't error; we just return an empty array. The tool is technically callable but practically useless in app mode.
 
+## HTTP: credentials per request
+
+Everything above describes the stdio transport, where one process serves one client and the credentials come from the process environment. The HTTP transport (`--transport http`, from 0.4.0) serves many callers from one process, so it works differently:
+
+- **The server holds no credentials.** `KANBOARD_USERNAME`, `KANBOARD_API_TOKEN` and `KANBOARD_AUTH_MODE` are not read; if they are set, the server warns at start and ignores them.
+- **Every request brings its own.** The caller sends `Authorization: Basic base64(<username>:<api_token>)` — the same pair Kanboard's own JSON-RPC API uses — and the server makes every Kanboard call of that request with it. A request without a well-formed header is refused with `401` before its body is read.
+- **The mode follows the username.** `jsonrpc` means application mode; any other username means personal mode. Because the application token acts as an administrator on every project, a request as `jsonrpc` is refused with `403` unless the operator sets `KANBOARD_MCP_HTTP_ALLOW_APP_MODE=true`. In practice: over HTTP, use personal tokens.
+- **No `getMe()` in advance.** Nothing is checked when the request arrives: `initialize` and `tools/list` make no call to Kanboard. A wrong token shows up at the first tool call as `AUTH_FAILED`.
+- **Nothing is shared between requests.** Each request gets its own Kanboard client and handler, built from its header and thrown away afterwards. The `getMe()` result that `create_comment` uses as the comment author, project lookups and every other cache live for one request only, so one caller never sees another caller's identity or data.
+- **The Kanboard URL is fixed** by the server's `KANBOARD_URL`. A caller cannot redirect its credentials, or anyone else's, to another host.
+
+Authorization stays where it is in stdio mode: Kanboard's ACL for the user in the header decides what each request may see and do (see [The access-control model](./access-control.md)). For defence in depth, `--read-only` removes the write tools altogether.
+
+A third way — a service account calling on behalf of a named person — is being designed for 0.4.0 and is not part of this build; see the placeholder in the [HTTP transport reference](../reference/http-transport.md#delegated-identity-on-behalf-of).
+
+Details: [HTTP transport reference](../reference/http-transport.md#authentication) and [Deploy the HTTP transport](../how-to/deploy-http-transport.md).
+
 ## Why have two modes at all?
 
 This design wasn't accidental. Three forces shaped it:
@@ -68,7 +86,7 @@ This design wasn't accidental. Three forces shaped it:
 
 ### "Can I use both modes from the same server process?"
 
-No. The mode is fixed at startup by `KANBOARD_AUTH_MODE`. If you need both, run **two MCP server instances** with different env blocks, each with its own server name in the client config — see the [multi-instance recipe in Work across multiple projects](../how-to/work-across-multiple-projects.md).
+Over stdio, no. The mode is fixed at startup by `KANBOARD_AUTH_MODE`. (Over HTTP the mode follows each request's username, and application mode is refused unless the operator allows it — see [HTTP: credentials per request](#http-credentials-per-request).) If you need both over stdio, run **two MCP server instances** with different env blocks, each with its own server name in the client config — see the [multi-instance recipe in Work across multiple projects](../how-to/work-across-multiple-projects.md).
 
 ### "Can I impersonate a specific user from app mode?"
 
