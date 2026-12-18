@@ -34,7 +34,7 @@ KANBOARD_MCP_HTTP_DELEGATE_USERS=assistant-svc \
 npx -y @ernestocorona/kanboard-mcp --transport http --read-only
 ```
 
-- Write the username **exactly as Kanboard does**. Another spelling of it (`Assistant-Svc`) is refused with `403`, and a name Kanboard reports differently from the list fails every tool call with `FORBIDDEN`.
+- Write the username **exactly as Kanboard does**. Another spelling of it (`Assistant-Svc`, or the name with an invisible character such as a zero-width space in it) is refused with `403`, and a name Kanboard reports differently from the list fails every tool call with `FORBIDDEN`.
 - `KANBOARD_MCP_HTTP_DELEGATION_CACHE_SECONDS` (0 to 60, default 60) sets how long a person's projects are remembered. A removal from a project takes effect within that time.
 - Delegated requests always get the read tools only. Other accounts that send no header are still served with their own tokens (mode 2), **with** the write tools unless the server runs `--read-only`. If the server is only for the assistant, keep `--read-only`, and keep `KANBOARD_MCP_HTTP_ALLOW_APP_MODE` unset.
 - At start the server logs a warning that names the delegating accounts, and the listening line shows `"delegation":true`.
@@ -101,7 +101,7 @@ What the person can ask:
 | Answer | Meaning | What the assistant should do |
 |--------|---------|------------------------------|
 | `FORBIDDEN: the delegated user has no access to any project available to this server.` | The id shares no project with the service account, or belongs to nobody. It is `FORBIDDEN`, **not** `NOT_FOUND`, and the same text for both causes. | Tell the person that it has no access for them; check the link. |
-| `NOT_FOUND: Task <id> not found.` / `NOT_FOUND: Project not found.` | The task or project does not exist, **or** the person may not see it. The two are deliberately the same. | Say it was not found. Do not retry. |
+| `NOT_FOUND: Task <id> not found.` / `NOT_FOUND: Project not found.` | The task or project does not exist, **or** the person may not see it. The two are deliberately the same. Rarely: Kanboard's answer about the task was larger than the server reads ([Troubleshooting](#troubleshooting)). | Say it was not found. Do not retry. |
 | `UPSTREAM_ERROR: Kanboard's data changed while this result was read; repeat the call.` | A task of a list moved or was removed while it was read. | Repeat the call. |
 | HTTP `503` with `Retry-After: 1` | The server is busy. Nothing was executed. | Wait the `Retry-After` seconds and send the same request again. |
 | HTTP `403` / `400` | The request was refused before Kanboard was asked: see [Troubleshooting](#troubleshooting). | Fix the client; do not retry. |
@@ -129,14 +129,14 @@ The rules were read in the source of Kanboard v1.2.59 and tested against a fake 
    - A service account with a custom project role instead of Project Viewer still reads (or use Project Viewer).
    - Comments above `app-user` visibility: whether a task's `nb_comments`, or a `comment:` search, reveals them to the person.
    - What Kanboard does to the service account after repeated failed logins: if it locks the account, someone who sends wrong passwords for its username can take the assistant offline.
-   - On a MySQL-backed Kanboard: whether spellings of the service account's name beyond case, accents and trailing blanks (`ß`, `æ`, `ı`, `ø`, `ł`, zero-width characters) are accepted as that account. The server refuses only the spellings its fold covers; the others would be served as an ordinary account with the full view. Using them needs the service token too.
+   - On a MySQL-backed Kanboard: whether spellings of the service account's name beyond case, accents, trailing blanks and invisible format characters (`ß`, `æ`, `ı`, `ø`, `ł`) are accepted as that account. The server refuses only the spellings its fold covers (zero-width and other invisible format characters included); the others would be served as an ordinary account with the full view. Using them needs the service token too.
 
 ## Troubleshooting
 
 | Symptom | Cause | Fix |
 |---------|-------|-----|
 | `403` `Forbidden: this account may only send requests on behalf of a Kanboard user. …` | The service account sent no `X-Kanboard-On-Behalf-Of-User-Id` | Send the header on every request, `initialize` and `tools/list` included. |
-| `403` `Forbidden: this username is another spelling of an account that …` | The `Authorization` username differs from the listed one in case, accents or trailing blanks | Use the username exactly as in `KANBOARD_MCP_HTTP_DELEGATE_USERS`. |
+| `403` `Forbidden: this username is another spelling of an account that …` | The `Authorization` username differs from the listed one in case, accents, trailing blanks or invisible format characters (a soft hyphen, a zero-width space, a word joiner, a bidirectional mark) | Use the username exactly as in `KANBOARD_MCP_HTTP_DELEGATE_USERS`. |
 | `403` `Forbidden: requests on behalf of another user are not enabled on this server.` | Delegation is off | Set `KANBOARD_MCP_HTTP_DELEGATION=true`. |
 | `403` `Forbidden: this account may not send requests on behalf of another user.` | The account is not in `KANBOARD_MCP_HTTP_DELEGATE_USERS` | Add it, exactly as Kanboard writes it. |
 | `400` `VALIDATION_ERROR: X-Kanboard-On-Behalf-Of-User-Id must be one positive integer, …` | A username, a leading zero, a sign, or the header twice | Send the numeric id once. |
@@ -145,6 +145,7 @@ The rules were read in the source of Kanboard v1.2.59 and tested against a fake 
 | Tool result `FORBIDDEN: a service account cannot send requests on behalf of itself.` | The header names the service account's own id | Link the person's id, not the service account's. |
 | Tool result `FORBIDDEN: the delegated user has no access to any project available to this server.` | Wrong id, or no common project | Check the link (step 3) and the service account's projects. |
 | Tool result `NOT_FOUND: Project not found.` for a project the person works in | The service account is not in it, or it is closed | Add the service account as Project Viewer; closed projects are never shown. |
+| Tool result `NOT_FOUND: Task <id> not found.` for a task the person can open in Kanboard, and in the server's log a line at level `error` with `Kanboard's answer is larger than this server reads` | Kanboard's answer about that task (the task, or its comments, subtasks and tags) is larger than a quarter of `KANBOARD_MCP_HTTP_UPSTREAM_BUDGET_MB`. In delegated mode that answers like a hidden task, so that its size never tells a hidden task from a missing one | Raise `KANBOARD_MCP_HTTP_UPSTREAM_BUDGET_MB`, together with the heap and container limits ([Size the memory](./deploy-http-transport.md#size-the-memory)). |
 | Tool result `AUTH_FAILED [getMe]: …` | Kanboard refuses the service account's credentials | Check its username and token; check whether Kanboard locked it. |
 
 ## See also

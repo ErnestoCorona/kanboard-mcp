@@ -34,7 +34,7 @@ There is no `structuredContent` on an error result.
 | `NOT_FOUND` | The entity does not exist, as far as Kanboard says so: a column name, a project identifier or name (which also covers a project the caller has no access to: see the note below), and with the application token a task or project id. In [delegated mode](#delegated-mode) also anything the person may not see. | No. |
 | `VALIDATION_ERROR` | The input was rejected before or by a tool check: a missing `project_id` / `project_identifier`, `confirm: true` missing on a destructive tool, mutually exclusive fields, a file over the size cap, a date that cannot be parsed, `all_projects` over more than 20 projects, `me` in a search in delegated mode. | No: fix the input. |
 | `UPSTREAM_ERROR` | Any other Kanboard failure: a JSON-RPC error response, a write that Kanboard answered with `false`, HTTP 404 of the JSON-RPC endpoint (wrong `KANBOARD_URL`), HTTP 429, HTTP 5xx, a network error, a malformed response. Over HTTP also a redirect of the Kanboard endpoint and an answer above the limits of the server (see the notes below). In delegated mode also a failed lookup of the person's projects, and a list whose tasks changed while it was read. | Reads are already retried (see below); after that, maybe later. |
-| `TIMEOUT` | The request to Kanboard took longer than `KANBOARD_TIMEOUT_MS` (default 15 000 ms). | Maybe later. |
+| `TIMEOUT` | The request to Kanboard took longer than `KANBOARD_TIMEOUT_MS` (default 15 000 ms). Over HTTP also an answer that is still arriving when that time has passed. | Maybe later. |
 | `CONFIG_ERROR` | The server is misconfigured: it started without valid credentials (degraded mode: every tool call fails with this code until the environment is fixed), or a `.kanboard.yaml` is unreadable or invalid. A few tool conditions still use it too: a project without an active swimlane, and an `attach_file_to_task` path that cannot be read. | No: fix the configuration. |
 | `INTERNAL_ERROR` | An unexpected error inside the server. The text is always `INTERNAL_ERROR: An unexpected error occurred.`: no original message, no stack. The server logs the tool name and the error. | No. |
 
@@ -46,10 +46,12 @@ There is no `structuredContent` on an error result.
 
 | Text | When | Retry? |
 |------|------|--------|
-| `UPSTREAM_ERROR [<method>]: Kanboard's answer is larger than this server reads (limit: 6 MiB per answer). Narrow the request: use a search, or a smaller project scope.` <!-- PENDING-MEASUREMENT --> | One answer of Kanboard is larger than a quarter of `KANBOARD_MCP_HTTP_UPSTREAM_BUDGET_MB` (6 MiB <!-- PENDING-MEASUREMENT --> with the default of 24 <!-- PENDING-MEASUREMENT -->). The limit in the text is the one of the server that answered; it is given in bytes when it is not a whole number of MiB. | No: the same answer would come back. Narrow the call (`search_tasks` with a query, a smaller project). |
+| `UPSTREAM_ERROR [<method>]: Kanboard's answer is larger than this server reads (limit: 6 MiB per answer). Narrow the request: use a search, or a smaller project scope.` | One answer of Kanboard is larger than a quarter of `KANBOARD_MCP_HTTP_UPSTREAM_BUDGET_MB` (6 MiB with the default of 24). The limit in the text is the one of the server that answered; it is given in bytes when it is not a whole number of MiB. In delegated mode an answer about one task, or about a project looked up by identifier or name, answers `NOT_FOUND` instead ([below](#delegated-mode)). | No: the same answer would come back. Narrow the call (`search_tasks` with a query, a smaller project). |
 | `UPSTREAM_ERROR [<method>]: This server is holding too much Kanboard data for other requests right now. Repeat the call in a moment; narrow it (a search, a smaller project scope) if it keeps failing.` | The requests in flight together hold as many bytes of Kanboard answers as the budget allows, and this answer did not fit. | Yes, a moment later: room is made when another response is closed. |
 
 `[<method>]` is the Kanboard method whose answer it was (for a batch, its first method). When it is `getMe`, the result still starts with `UPSTREAM_ERROR`, as for every other `getMe` failure (below). The stdio transport has no such limit.
+
+**An answer that stops arriving (HTTP transport only).** Over HTTP an answer is read as it arrives. One that stops half-way fails like a request that got no answer at all: once `KANBOARD_TIMEOUT_MS` has passed, `TIMEOUT [<method>]: Request timed out after <ms>ms` (not retried); when the connection breaks off, `UPSTREAM_ERROR [<method>]: Network error: <reason>`, which a read retries (see [Retry policy](#retry-policy-summary)). Over stdio such an answer is still `UPSTREAM_ERROR [<method>]: Server returned non-JSON response`, as in 0.3.6.
 
 **A redirect of the Kanboard endpoint (HTTP transport only).** Over HTTP the server does not follow a redirect of `KANBOARD_URL/jsonrpc.php`; following it would send the caller's request, and to the same origin its credentials, wherever the answer points:
 
@@ -84,14 +86,15 @@ In [delegated mode](./delegated-mode.md) these texts are fixed: they carry no Ka
 
 | Text | When |
 |------|------|
-| `NOT_FOUND: Task <id> not found.` | The task does not exist, or the person may not see it (wherever it is) |
-| `NOT_FOUND: Project not found.` | The project does not exist, or the person may not see it |
+| `NOT_FOUND: Task <id> not found.` | The task does not exist, or the person may not see it (wherever it is). Also when Kanboard's answer about the task is larger than the server reads, even for a task the person may see: if that happens for tasks people work with, the operator raises `KANBOARD_MCP_HTTP_UPSTREAM_BUDGET_MB` together with the memory ([Delegated mode reference](./delegated-mode.md#not-visible--does-not-exist)) |
+| `NOT_FOUND: Project not found.` | The project does not exist, or the person may not see it. Also when the answer about a project looked up by identifier or name is larger than the server reads |
 | `FORBIDDEN: the delegated user has no access to any project available to this server.` | The person shares no project with the service account, or the id belongs to nobody. `FORBIDDEN`, not `NOT_FOUND`, and the same text for both causes. |
 | `FORBIDDEN: this account is not accepted for delegated requests: it must be an active Kanboard user with the application role "User" (app-user), listed in KANBOARD_MCP_HTTP_DELEGATE_USERS.` | Kanboard does not confirm the service account |
 | `FORBIDDEN: a service account cannot send requests on behalf of itself.` | The header names the service account's own id |
 | `FORBIDDEN: this operation is not available in delegated mode.` | A call outside the read allow-list (no read tool makes one) |
 | `VALIDATION_ERROR: "me" is not available in a delegated search; use assigned_to_me: true or assignee:<username>.` | A search query that uses `me` |
 | `UPSTREAM_ERROR: Kanboard's data changed while this result was read; repeat the call.` | A task of a result over several tasks (or a project, for overdue tasks) was no longer visible at the check after the read. Repeat the call. |
+| `UPSTREAM_ERROR [<method>]: <method>: no answer in the batch response` | Kanboard's batch answer lacks the answer to one item. A missing answer is never read as an empty list. |
 
 The person's projects are looked up with the service account's token; a failure there is reported with its own code (`UPSTREAM_ERROR`, `TIMEOUT`, `AUTH_FAILED`), and the tool call returns nothing. The refusals at HTTP level (`403`, `400`) are not tool results: see [Delegated mode reference](./delegated-mode.md#refusals-before-kanboard-is-called).
 
@@ -121,10 +124,10 @@ The server retries some failed Kanboard calls itself before it returns an error:
 
 | Cause | Read methods (`get*`, `search*`, `find*`) | Write methods |
 |-------|-------------------------------------------|---------------|
-| Network error | Retried | **Not retried** |
+| Network error (over HTTP also a connection that breaks while the answer arrives) | Retried | **Not retried** |
 | 429 Too Many Requests | Retried with backoff | **Not retried** |
 | 502 / 503 / 504 | Retried with backoff | **Not retried** |
-| Timeout | Not retried | Not retried |
+| Timeout (over HTTP also while the answer arrives) | Not retried | Not retried |
 | 4xx (other) | Not retried | Not retried |
 | 401 / 403 | Not retried | Not retried |
 | 5xx (other) | Not retried | Not retried |

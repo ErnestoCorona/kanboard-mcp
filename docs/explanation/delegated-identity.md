@@ -21,7 +21,7 @@ Delegated mode is the third way: the assistant authenticates as one ordinary Kan
 - **The header only narrows.** The person's id is believed only because the request authenticates as an account the operator listed. Everything is read with the service account's own token, so every answer is a subset of what that token can read anyway. Whoever holds the service token can already read everything the service account sees: delegated mode adds no power to it, it removes some.
 - **The server never trusts a username in this mode.** A Project Viewer cannot ask Kanboard which id a username belongs to, a username can be all digits, and a MySQL-backed Kanboard compares usernames without case or accents. So the header carries the numeric user id, and only an id.
 - **The client vouches for the person.** The server cannot check that the person behind the request is the one the id names. That is the client's job: its own sign-in decides who is asking, and its administrators decide which Kanboard id belongs to whom. A wrong link shows one person another person's projects.
-- **A listed account is never served without the header.** If a client loses the header through a bug, it gets `403`, not the service account's full view. The same holds for every other spelling of a listed name that Kanboard may accept for it (`Svc`, `svc ` for `svc`): it is refused with or without the header.
+- **A listed account is never served without the header.** If a client loses the header through a bug, it gets `403`, not the service account's full view. The same holds for every other spelling of a listed name that Kanboard may accept for it (`Svc`, `svc `, or `svc` with a zero-width space in it, for `svc`): it is refused with or without the header.
 - **The service account must be an ordinary user.** Kanboard filters comments by the *caller's* application role. A service account with the role "Manager" or "Administrator" would show restricted comments to everyone, so the server requires `app-user` and refuses anything else.
 - **Read only.** A write would be recorded in Kanboard under the service account's name, not the person's. A delegated request has no write tools.
 
@@ -42,7 +42,7 @@ The other rules are about correct answers, not about secrecy. `me` in a search i
 
 ## Not visible looks like not there
 
-If "you may not see this" and "this does not exist" gave different answers, anybody could probe which task ids exist in projects they are not in. So a task outside the person's projects, a task in a project the service account is not in, and a task id nobody has all give the same `NOT_FOUND: Task <id> not found.`, byte for byte; the same for projects.
+If "you may not see this" and "this does not exist" gave different answers, anybody could probe which task ids exist in projects they are not in. So a task outside the person's projects, a task in a project the service account is not in, and a task id nobody has all give the same `NOT_FOUND: Task <id> not found.`, byte for byte; the same for projects. So does a task whose answer is larger than the server reads, even one the person may see: Kanboard's answer for a hidden task can be that large, its answer for a missing one never is.
 
 The one deliberate exception is a person who shares **no** project with the service account (or an id that belongs to nobody, which the server cannot tell apart): every tool call answers `FORBIDDEN`. Empty lists would look like "you have nothing to do", which is wrong; `FORBIDDEN` says the request cannot be served at all.
 
@@ -74,7 +74,7 @@ The gate is the client's own sign-in: a person who left must lose their account 
 
 - **A leaked service token.** It reads everything the service account sees, with or without this server. Keep the service account a Project Viewer in the projects the assistant needs, and nothing more.
 - **A wrong link** between a client account and a Kanboard id. The server serves the id it is given.
-- **Spellings of the service account's name that Kanboard's database equates beyond case, accents and trailing blanks** (some MySQL collations equate `ß` and `ss`, for example). Served as an ordinary account, they get that account's full view through this server. Using such a spelling needs the service token as well.
+- **Spellings of the service account's name that Kanboard's database equates beyond case, accents, trailing blanks and invisible format characters** (some MySQL collations equate `ß` and `ss`, for example). Served as an ordinary account, they get that account's full view through this server. Using such a spelling needs the service token as well.
 
 ## See also
 

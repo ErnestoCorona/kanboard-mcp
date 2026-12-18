@@ -43,13 +43,13 @@ The process prints `[kanboard-mcp] fatal: <message>` and exits with code 1:
 | A cache outside 0 to 60, or not an integer | `• KANBOARD_MCP_HTTP_DELEGATION_CACHE_SECONDS: KANBOARD_MCP_HTTP_DELEGATION_CACHE_SECONDS must be an integer between 0 and 60 (seconds; 0 turns the cache off)` |
 | A value of `KANBOARD_MCP_HTTP_DELEGATION` other than `true` / `false` | `• KANBOARD_MCP_HTTP_DELEGATION: KANBOARD_MCP_HTTP_DELEGATION must be "true" or "false"` |
 
-While delegation is on, the list is also checked for names that Kanboard may take for one account. Two names are such a pair when they are equal after Unicode compatibility decomposition (NFKD), removal of combining marks, lower-casing and removal of trailing blanks (the *fold*). A Kanboard on MySQL compares usernames that way.
+While delegation is on, the list is also checked for names that Kanboard may take for one account. Two names are such a pair when they are equal after Unicode compatibility decomposition (NFKD), removal of combining marks, removal of invisible format characters (Unicode category Cf: soft hyphen, zero-width space, joiner and non-joiner, word joiner, byte order mark, the bidirectional marks, embeddings and isolates), lower-casing and removal of trailing blanks (the *fold*). A Kanboard on MySQL compares usernames that way: its default collations ignore case, accents and trailing spaces, and give many format characters no weight at all. The messages below name case, accents and trailing blanks; they are given for an invisible character too.
 
 | Configuration | Message |
 |---------------|---------|
-| A name that folds to `jsonrpc` (`JSONRPC`, `jsönrpc`, …) | `delegation (KANBOARD_MCP_HTTP_DELEGATE_USERS): the service account "<name>" differs from the application API user "jsonrpc" only in case, accents or trailing blanks. Kanboard may take it for that user, which acts with administrator rights and can never delegate` |
+| A name that folds to `jsonrpc` (`JSONRPC`, `jsönrpc`, …) | `delegation (KANBOARD_MCP_HTTP_DELEGATE_USERS): the service account "<name>" differs from the application API user "jsonrpc" only in case, accents, invisible characters or trailing blanks. Kanboard may take it for that user, which acts with administrator rights and can never delegate` |
 | The same name twice | `delegation (KANBOARD_MCP_HTTP_DELEGATE_USERS): the service account "<name>" is listed twice` |
-| Two names with the same fold (`svc`, `Svc`) | `delegation (KANBOARD_MCP_HTTP_DELEGATE_USERS): the service accounts "<a>" and "<b>" differ only in case, accents or trailing blanks. Kanboard may take them for one account: list each account once, exactly as Kanboard writes it` |
+| Two names with the same fold (`svc`, `Svc`) | `delegation (KANBOARD_MCP_HTTP_DELEGATE_USERS): the service accounts "<a>" and "<b>" differ only in case, accents, invisible characters or trailing blanks. Kanboard may take them for one account: list each account once, exactly as Kanboard writes it` |
 
 ### Start warnings
 
@@ -83,7 +83,7 @@ Checked from the request head only, before the body is read and whatever the JSO
 
 | # | Case | Status | `code` | `refused` (log) | `error.message` |
 |---|------|--------|--------|-----------------|-----------------|
-| 1 | Delegation on, and the username is not a listed one but has the fold of one (`Svc`, `svc ` for `svc`); with or without the header | `403` | `-32000` | `delegate_spelling` | `Forbidden: this username is another spelling of an account that may only send requests on behalf of a Kanboard user. Write the username of the account exactly as it is configured on this server.` |
+| 1 | Delegation on, and the username is not a listed one but has the fold of one (`Svc`, `svc `, `s<U+200B>vc` for `svc`); with or without the header | `403` | `-32000` | `delegate_spelling` | `Forbidden: this username is another spelling of an account that may only send requests on behalf of a Kanboard user. Write the username of the account exactly as it is configured on this server.` |
 | 2 | A listed account without the header | `403` | `-32000` | `on_behalf_of_missing` | `Forbidden: this account may only send requests on behalf of a Kanboard user. Send X-Kanboard-On-Behalf-Of-User-Id with that user's numeric id.` |
 | 3 | The header (new or old name) while delegation is off | `403` | `-32000` | `delegation_disabled` | `Forbidden: requests on behalf of another user are not enabled on this server.` |
 | 4 | The header (new or old name) from an account that is not listed, `jsonrpc` included | `403` | `-32000` | `not_a_delegate` | `Forbidden: this account may not send requests on behalf of another user.` |
@@ -163,9 +163,9 @@ A delegated request registers only the 13 read tools, whatever `KANBOARD_MCP_REA
 | `list_tasks` | The project must be in `visible`; every row must carry that project id |
 | `search_tasks` | One project: it must be in `visible`. `all_projects: true`: the visible projects, at most 20. A query that uses `me` is refused (see [Me](#me)). `assigned_to_me: true` keeps the tasks whose `owner_id` is the person's id |
 | `list_my_tasks` | Searches `status:open assignee:<person id>` in the project; every row must have `owner_id` = the person's id, or the call fails |
-| `list_overdue_tasks` | `scope: "mine"`: the overdue tasks of the visible projects whose `owner_id` is the person. `scope: "all"`: the overdue tasks of the visible projects (no administrator token needed). `scope: "project"`: that project, if it is in `visible` |
-| `get_task` | The task's project must be in `visible`, else `NOT_FOUND: Task <id> not found.` Its tags, and with `include` its comments and subtasks, are read in one batch whose last item looks the task up again; they are released only when that lookup still places the task in a visible project |
-| `list_comments`, `list_subtasks` | The list and a `getTask` for the task in one batch, the `getTask` last; the list is released only when the task is then in a visible project. Every row must belong to the task |
+| `list_overdue_tasks` | `scope: "mine"`: the overdue tasks of the visible projects whose `owner_id` is the person. `scope: "all"`: the overdue tasks of the visible projects (no administrator token needed). `scope: "project"`: that project, if it is in `visible`. Never an `unenriched` list: a task that cannot be read in full fails the call |
+| `get_task` | The task's project must be in `visible`, else `NOT_FOUND: Task <id> not found.` Its tags, and with `include` its comments and subtasks, are read in one batch whose last item looks the task up again; they are released only when that lookup still places the task in a visible project, and so are their errors |
+| `list_comments`, `list_subtasks` | The list and a `getTask` for the task in one batch, the `getTask` last; the list, or its error, is released only when the task is then in a visible project. Every row must belong to the task |
 
 ### A task that moves
 
@@ -200,12 +200,17 @@ A spelling this check missed would give a wrong answer (the service account's ta
 
 | Text | Covers, byte for byte the same |
 |------|--------------------------------|
-| `NOT_FOUND: Task <id> not found.` | The id does not exist; the task is in a project of the service account the person has no role in; the task is in a project the service account is not in (Kanboard answers 403); Kanboard's row for it is malformed and cannot be placed in a visible project |
-| `NOT_FOUND: Project not found.` | The same four causes for a project, by id, identifier or name |
+| `NOT_FOUND: Task <id> not found.` | The id does not exist; the task is in a project of the service account the person has no role in; the task is in a project the service account is not in (Kanboard answers 403); Kanboard's row for it is malformed and cannot be placed in a visible project; Kanboard's answer about it is larger than this server reads (see below) |
+| `NOT_FOUND: Project not found.` | The same causes for a project, by id, identifier or name (the size of the answer only by identifier or name) |
 | `UPSTREAM_ERROR: Kanboard's data changed while this result was read; repeat the call.` | A result over several tasks (or several projects, for overdue tasks) in which one of them is no longer visible at the check after the read |
 
 - Each cause costs the same Kanboard calls, so their number does not tell them apart. What Kanboard's own response time reveals is outside this server.
 - A 401 (wrong service token) stays `AUTH_FAILED`.
+- **An answer above the cap of one answer** (a quarter of `KANBOARD_MCP_HTTP_UPSTREAM_BUDGET_MB`, [HTTP transport, Limits](./http-transport.md#limits)) about one task, or about a project looked up by identifier or name, answers `NOT_FOUND`, **also when the person may see it**: the row of a hidden task can be that large, the 403 of a missing one never is. The server's log names the cause (level `error`, `json-rpc call failed` or `json-rpc batch failed`, `message` `Kanboard's answer is larger than this server reads …`). When that happens for tasks people work with, raise the budget, together with the heap and container limits ([Size the memory](../how-to/deploy-http-transport.md#size-the-memory)). A result over several tasks fails with the size `UPSTREAM_ERROR` instead.
+- **What is read by task id is released only after the lookup, its errors too:** Kanboard's error for one of its lists, `false`, a row the schema refuses, a missing answer. A task the lookup does not place in a visible project is not found, whatever went wrong with its lists.
+- **Every item asked for in a batch has its answer, or the call fails** (`UPSTREAM_ERROR [<method>]: <method>: no answer in the batch response`): a missing answer never stands for an empty list.
+- **A 403 of one item of a batch is mapped by that item:** for a call that names a project, the project is not found; for the lookup of a task, the task. A 403 of the whole batch does not say which item it was, and is mapped by what the batch held.
+- **One case tells them apart, and it needs a full budget.** While the requests in flight hold all of `KANBOARD_MCP_HTTP_UPSTREAM_BUDGET_MB`, a task in a project of the service account that the person has no role in answers `UPSTREAM_ERROR [<method>]: This server is holding too much Kanboard data for other requests right now. …` (Kanboard answers it, and the answer does not fit), while a missing id still answers `NOT_FOUND` (Kanboard's 403 needs no room). Filling the budget takes callers Kanboard accepts, holding large answers at the same moment.
 - In modes 1 and 2 the texts differ by cause: see [Errors reference](./errors.md#a-task-or-project-that-does-not-exist).
 
 ## Cost per request
@@ -239,7 +244,7 @@ In the name batch of a task list, every task that was not read by an `id:` searc
 
 ## Logs
 
-- The access line of a delegated request adds `"on_behalf_of": <person id>` and `"delegated": true` to `user` (the service account) and `user_verified` (`true` once a Kanboard call with the service account's credentials succeeded in that request):
+- The access line of a delegated request adds `"on_behalf_of": <person id>` and `"delegated": true` to `user` (the service account) and `user_verified`. `user_verified` is `true` once Kanboard answered a call made with the service account's credentials with HTTP 2xx in that request: the lookup of the person's projects, or any call of the tool. A request that made no such call logs `false`: `initialize`, `tools/list`, a refusal, and a tool call answered from the person's remembered projects alone (for example `get_project` of a project outside them):
 
   ```json
   {"level":30,"req_id":"<uuid>","method":"POST","path":"/mcp","status":200,"duration_ms":6,"user":"assistant-svc","user_verified":true,"on_behalf_of":42,"delegated":true,"msg":"http request"}

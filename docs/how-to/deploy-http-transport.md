@@ -90,18 +90,18 @@ services:
 
 ## Size the memory
 
-Two settings decide how much memory the server can need. Both have a default that fits a container of 1 GiB <!-- PENDING-MEASUREMENT -->.
+Two settings decide how much memory the server can need. With their defaults the process needs a heap limit of 512 MiB and the container at least 1.25 GiB; a [small profile](#small-deployment) runs in 384 MiB.
 
 | Variable | Default | What it bounds |
 |----------|---------|----------------|
 | `KANBOARD_MCP_HTTP_MAX_IN_FLIGHT` | `32` (1 to 256) | Requests to `/mcp` served at the same time; one more answers `503`. |
-| `KANBOARD_MCP_HTTP_UPSTREAM_BUDGET_MB` | `24` <!-- PENDING-MEASUREMENT --> (8 to 4096) | MiB of Kanboard answers that those requests hold together. One answer may have a quarter of it: 6 MiB <!-- PENDING-MEASUREMENT -->. |
+| `KANBOARD_MCP_HTTP_UPSTREAM_BUDGET_MB` | `24` (8 to 4096) | MiB of Kanboard answers that those requests hold together. One answer may have a quarter of it: 6 MiB. |
 
-1. **Set the heap limit of Node.js yourself.** Node.js otherwise sizes its heap from the memory of the machine or the container. With the defaults use 512 MiB <!-- PENDING-MEASUREMENT -->:
+1. **Set the heap limit of Node.js yourself.** Node.js otherwise sizes its heap from the memory of the machine or the container. With the defaults use 512 MiB:
 
    ```bash
    docker run -d --name kanboard-mcp \
-     --memory 1g \
+     --memory 1280m \
      -e NODE_OPTIONS=--max-old-space-size=512 \
      -e KANBOARD_URL=https://kanboard.example.com \
      -e KANBOARD_MCP_HTTP_HOST=0.0.0.0 \
@@ -110,68 +110,108 @@ Two settings decide how much memory the server can need. Both have a default tha
      --transport http
    ```
 
-   <!-- PENDING-MEASUREMENT --> In Compose: `mem_limit: 1g` on the service and `NODE_OPTIONS: --max-old-space-size=512` under `environment`.
+   In Compose: `mem_limit: 1280m` on the service and `NODE_OPTIONS: --max-old-space-size=512` under `environment`.
 
-2. **Give the container more than the heap.** The container limit has to cover the resident memory of the process, and that is far more than the heap in use: Kanboard's answers and the request bodies are bytes outside the heap while they travel, and the heap is allowed to grow towards its limit before it is collected. With the defaults and a heap limit of 512 MiB:
+2. **Give the container more than the heap.** The container limit has to cover the resident memory of the process (RSS), not the heap: Kanboard's answers and the request bodies are bytes outside the heap while they travel, and the heap is allowed to grow towards its limit before it is collected. With the defaults and a heap limit of 512 MiB:
 
-   | Measured | Heap in use | Resident memory, peak |
+   | Measured | Heap before a collection, peak | Resident memory, peak |
    |---|---|---|
-   | Worst case: 28 calls that each hold a megabyte body while Kanboard is slow, and answers just below the 6 MiB <!-- PENDING-MEASUREMENT --> cap that fill the budget and that nobody takes | … <!-- PENDING-MEASUREMENT --> | … <!-- PENDING-MEASUREMENT --> |
-   | 64 clients that take answers just below the cap as fast as they come | … <!-- PENDING-MEASUREMENT --> | … <!-- PENDING-MEASUREMENT --> |
+   | Worst case held: 28 calls that each hold a megabyte body while Kanboard is slow, and answers of escaped quotes just below the 6 MiB cap that fill the budget and that nobody takes | 326–361 MiB | 783–826 MiB |
+   | The same 28 calls, and 32 clients that take answers of escaped quotes just below the cap as fast as they come | 435 MiB | 1,039 MiB |
 
-   So 1 GiB <!-- PENDING-MEASUREMENT --> is the least for the defaults. A container that is killed at its memory limit loses every request in flight.
+   So a container of 1 GiB is **not** enough for the defaults: give it at least 1.25 GiB. A container that is killed at its memory limit loses every request in flight. Request bodies that arrive at the same moment come on top of these peaks: what a flood of them costs is under [Small deployment](#small-deployment).
 
-3. **Raise a setting only together with both limits.** The heap in use is at most about `requests in flight × 5 MiB + budget × 6.1 + 22 MiB` <!-- PENDING-MEASUREMENT --> (… <!-- PENDING-MEASUREMENT --> with the defaults). Keep that below about 60 % of the heap limit, and the container limit at about twice the heap limit. With a budget of 64 MiB and a heap limit of 512 MiB, the worst case above ended the server; by the formula that budget needs a heap limit of … <!-- PENDING-MEASUREMENT --> and a container of … <!-- PENDING-MEASUREMENT -->. Only the defaults were measured.
+3. **Raise a setting only together with both limits.** The heap in use is at most about `requests in flight × 5.0 MiB + budget × 6.1 + 22 MiB`: 328 MiB with the defaults, 64 % of their heap limit (measured: at most 307 MiB, 60 %). Keep a raised profile at no higher a share of its heap limit, and give the container 2.5 times the heap limit, as the defaults need (1.25 GiB for 512 MiB), unless you have measured less under your load. With a budget of 64 MiB and a heap limit of 512 MiB, a milder form of the worst case above (answers without quotes) ended the server; by the formula that budget comes to 572 MiB with 32 requests in flight, more than that heap limit. Only the defaults and the small profile below were measured.
 
-The numbers were measured on Node.js 24.12, macOS, arm64, with the server started from source. They were not measured on Linux, on Node.js 22 or against a real Kanboard: check the memory of your container under your own load before you rely on a tight limit. All measurements: [Limits](../reference/http-transport.md#limits).
+The defaults were measured on Node.js 24.12, macOS, arm64, with the server started from source; the small profile below on Linux, in a container with Node.js 22. Neither was measured against a real Kanboard: check the memory of your container under your own load before you rely on a tight limit. All measurements: [Limits](../reference/http-transport.md#limits).
 
 ### What 6 MiB per answer means
 
-The server reads at most 6 MiB <!-- PENDING-MEASUREMENT --> in one answer of Kanboard (a quarter of the budget). A tool that returns one page still reads the whole list first: `list_tasks` every task of the project with the chosen status, `list_comments` every comment of the task. So it is the size of the list in Kanboard that has to fit, not the page.
+The server reads at most 6 MiB in one answer of Kanboard (a quarter of the budget). A tool that returns one page still reads the whole list first: `list_tasks` every task of the project with the chosen status, `list_comments` every comment of the task. So it is the size of the list in Kanboard that has to fit, not the page.
 
-| Answer | Fits into 6 MiB <!-- PENDING-MEASUREMENT --> |
+| Answer | Fits into 6 MiB |
 |--------|-----------------|
-| Tasks without description (0.44 KiB of JSON each, as measured) | about 14 000 <!-- PENDING-MEASUREMENT --> |
-| Tasks as a real Kanboard sends them (more columns: about 1 KiB each, an estimate) with 1.5 KiB of description each | about 2 400 <!-- PENDING-MEASUREMENT --> |
-| Comments of one task, 1 000 characters each | about 5 100 <!-- PENDING-MEASUREMENT --> |
-| Comments of one task, 83 000 characters each | about 75 <!-- PENDING-MEASUREMENT --> |
+| Tasks without description (0.44 KiB of JSON each, as measured) | about 14 000 |
+| Tasks as a real Kanboard sends them (more columns: about 1 KiB each, an estimate) with 1.5 KiB of description each | about 2 400 |
+| Comments of one task, 1 000 characters each | about 5 100 |
+| Comments of one task, 83 000 characters each | about 75 |
 
 The counts are the cap divided by the size of one item, not measured.
 
-- A list above 6 MiB <!-- PENDING-MEASUREMENT --> fails its tool call with `UPSTREAM_ERROR … Kanboard's answer is larger than this server reads (limit: 6 MiB per answer). …` <!-- PENDING-MEASUREMENT -->. `search_tasks` with a query that narrows the result still works for such a project.
+- A list above 6 MiB fails its tool call with `UPSTREAM_ERROR … Kanboard's answer is larger than this server reads (limit: 6 MiB per answer). …`. `search_tasks` with a query that narrows the result still works for such a project.
+- In [delegated mode](./serve-an-assistant-on-behalf-of-users.md) an answer about one task that is larger than this answers `NOT_FOUND: Task <id> not found.`, also for a task the person may see: its size must not tell a hidden task from a missing one. The server's log names the cause (level `error`, `json-rpc call failed` or `json-rpc batch failed`, with the text above). If it happens for tasks people work with, raise the budget as below.
 - **A Kanboard with larger projects needs a larger budget, and more memory with it.** If `list_tasks` fails this way for a project people work with, raise `KANBOARD_MCP_HTTP_UPSTREAM_BUDGET_MB` to four times the largest list (64 for 16 MiB), and raise the heap limit and the container limit as in step 3. Do not raise the budget alone.
-- The budget also limits how many large answers are served at the same time: four of 6 MiB <!-- PENDING-MEASUREMENT --> with the default. One more is told `This server is holding too much Kanboard data for other requests right now. Repeat the call in a moment; …`, and succeeds once another response is closed.
+- The budget also limits how many large answers are served at the same time: four of 6 MiB with the default. One more is told `This server is holding too much Kanboard data for other requests right now. Repeat the call in a moment; …`, and succeeds once another response is closed.
 
 ### Small deployment
 
-For a server that serves one assistant or a small team in a container of about 384 MiB <!-- PENDING-MEASUREMENT -->, lower both settings and the heap limit together:
+A server that serves one assistant or a small team runs in a container of 384 MiB with these settings, lowered together:
 
 | Setting | Value |
 |---------|-------|
 | `KANBOARD_MCP_HTTP_MAX_IN_FLIGHT` | `8` |
 | `KANBOARD_MCP_HTTP_UPSTREAM_BUDGET_MB` | `8` (the least allowed: 2 MiB per answer) |
-| `NODE_OPTIONS` | `--max-old-space-size=192` <!-- PENDING-MEASUREMENT --> |
-| Container memory limit | 384 MiB <!-- PENDING-MEASUREMENT --> (twice the heap limit) |
+| `NODE_OPTIONS` | `--max-old-space-size=192` |
+| Container memory | 384 MiB, with the memory and swap limit set to the same value (`--memory-swap`, `memswap_limit`), so that swap does not stretch the limit |
+
+**Only on a port that the trusted consumer alone can reach.** A flood of 250 connections that each send a 1 MiB body took 250 to 423 MiB of container memory, whatever these three settings were: bodies that are still arriving, and socket buffers. It needs no valid credentials, and no setting of the server bounds it. So publish no port: in Compose use `expose`, not `ports:`, and put only the consumer on the same network. If anybody else can reach the port, give the container 512 MiB (ten such floods, all survived, peaks of 285 to 369 MiB), or limit connections and body size per client in a proxy. At 384 MiB, floods of pipelined megabyte requests also ended the server in 4 of 12 runs (cause not found); at 512 MiB and 1 GiB they never did.
 
 ```bash
 docker run -d --name kanboard-mcp \
-  --memory 384m \
+  --memory=384m --memory-swap=384m \
   -e NODE_OPTIONS=--max-old-space-size=192 \
+  -e KANBOARD_MCP_HTTP_HOST=0.0.0.0 \
+  -e KANBOARD_URL=https://kanboard.example.com \
   -e KANBOARD_MCP_HTTP_MAX_IN_FLIGHT=8 \
   -e KANBOARD_MCP_HTTP_UPSTREAM_BUDGET_MB=8 \
-  -e KANBOARD_URL=https://kanboard.example.com \
-  -e KANBOARD_MCP_HTTP_HOST=0.0.0.0 \
-  -p 127.0.0.1:3001:3001 \
+  --network assistant-net \
   ghcr.io/ernestocorona/kanboard-mcp:0.4.0 \
   --transport http --read-only
 ```
 
-- **By the formula:** `8 × 5.0 + 8 × 6.1 + 22` MiB <!-- PENDING-MEASUREMENT --> = … <!-- PENDING-MEASUREMENT --> of heap in use, which has to stay below the 60 % of step 3.
-- **Measured with these settings:** <!-- PENDING-MEASUREMENT --> not measured yet. Until it is, treat this profile as an estimate, and watch the memory of the container under your own load.
+No `-p`: only containers on the Docker network `assistant-net` (`docker network create assistant-net`, then start the consumer on it too) reach the server, at `http://kanboard-mcp:3001/mcp`.
+
+In Compose, next to the consumer's service:
+
+```yaml
+services:
+  kanboard-mcp:
+    image: ghcr.io/ernestocorona/kanboard-mcp:0.4.0
+    command: ["--transport", "http", "--read-only"]
+    mem_limit: 384m
+    memswap_limit: 384m
+    environment:
+      NODE_OPTIONS: --max-old-space-size=192
+      KANBOARD_MCP_HTTP_HOST: 0.0.0.0
+      KANBOARD_URL: https://kanboard.example.com
+      KANBOARD_MCP_HTTP_MAX_IN_FLIGHT: "8"
+      KANBOARD_MCP_HTTP_UPSTREAM_BUDGET_MB: "8"
+    expose:
+      - "3001"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+```
+
+The consumer calls `http://kanboard-mcp:3001/mcp`. Add the healthcheck of [With Compose](#with-compose) if you want one.
+
+Measured on Linux (Docker Desktop 4.103, kernel 7.0.14-linuxkit, aarch64, cgroup v2; a Node.js 22.24 Alpine image; container memory is the cgroup's `memory.peak`), with `--memory=384m --memory-swap=384m`:
+
+| Case | Result |
+|------|--------|
+| Worst case with credentials Kanboard accepts, without a flood of bodies | 85 MiB of heap in use; container peak 187–192 MiB, half of the limit spare |
+| 10 clients that call the 13 read tools for 60 s, answers up to 190 KiB | Container peak 74 MiB; no `503` in 4,340 calls |
+| The same against a Kanboard that takes 100 ms per call | 73 `503` in 1,984 calls |
+
+By the formula of step 3 the profile holds about `8 × 5.0 + 8 × 6.1 + 22` = 111 MiB of heap, 58 % of 192 MiB.
+
+- **Clients must retry `503`.** With 8 requests in flight a slow Kanboard fills every place: the client waits the `Retry-After` seconds (1) and sends the same request again. Nothing was executed for it.
+- **Why not 4 in flight.** 4 requests in flight, a budget of 8 and a heap limit of 160 MiB fit into 384 MiB too, but against the slow Kanboard 1,719 of 2,898 calls got `503`.
+- **Not the defaults in 384 MiB.** With the defaults and no heap limit, the server ran out of heap (V8) in the worst case of step 2.
+- **`--read-only` does not make a request cheaper.** `get_project` takes a `project_identifier` of any length, so a request to a read-only server holds up to the same 5.0 MiB as one that writes.
 - **What it costs:**
   - One answer of Kanboard may have 2 MiB: a third of every size in [What 6 MiB per answer means](#what-6-mib-per-answer-means). A project whose task list is larger fails `list_tasks` with `UPSTREAM_ERROR … (limit: 2 MiB per answer)`; `search_tasks` with a narrowing query still works.
   - At most 8 requests are served at the same time; a ninth gets `503` with `Retry-After: 1`. At most four answers of 2 MiB are held at the same time.
-- **Not bounded by these settings:** request bodies that are still arriving, up to 256 of 1 MiB each, outside the heap. In a container this small, keep the server behind a proxy that limits connections per client and the size of request bodies.
 
 ## Put it behind a TLS reverse proxy
 
@@ -180,7 +220,7 @@ The server speaks plain HTTP only. Every request carries a Kanboard token, so an
 - Forward `POST /mcp` (and, if you want it outside, `GET /healthz`) to `127.0.0.1:3001`.
 - **Pass the `Authorization` header through unchanged.** A proxy that drops or rewrites it turns every request into a `401`.
 - **Do not log the `Authorization` header** in the proxy (custom access-log formats, debug or trace logs). It contains the token in reversible base64.
-- **Rate limiting belongs to the proxy.** The server only bounds what an unauthenticated caller can cost: 10 s for the request head, 30 s for the whole request, 1 MiB per body, 5 000 JSON values nested at most 64 levels deep per body, 256 characters for the `id` of a message, 256 open connections, one message per request, one request in flight per connection, 32 requests in flight at the same time (one more answers `503` with `Retry-After: 1`, and its body is not parsed), 4 096 characters of error text per answer, 30 s to take an answer. For a caller with valid credentials it also bounds what Kanboard sends back: 6 MiB <!-- PENDING-MEASUREMENT --> per answer, 24 MiB <!-- PENDING-MEASUREMENT --> for all requests in flight together ([Size the memory](#size-the-memory)).
+- **Rate limiting belongs to the proxy.** The server only bounds what an unauthenticated caller can cost: 10 s for the request head, 30 s for the whole request, 1 MiB per body, 5 000 JSON values nested at most 64 levels deep per body, 256 characters for the `id` of a message, 256 open connections, one message per request, one request in flight per connection, 32 requests in flight at the same time (one more answers `503` with `Retry-After: 1`, and its body is not parsed), 4 096 characters of error text per answer, 30 s to take an answer. For a caller with valid credentials it also bounds what Kanboard sends back: 6 MiB per answer, 24 MiB for all requests in flight together ([Size the memory](#size-the-memory)). What a flood of request bodies costs the container is bounded by no setting of the server ([Small deployment](#small-deployment)).
 - **No HTTP pipelining towards the server.** A request that arrives on a connection while the previous one is still being executed is not executed, and the connection is closed. Proxies reuse a connection for one request after another, which is fine; none of the common ones (Caddy, nginx, HAProxy, Traefik) pipelines to its upstream.
 - **Forward the path unchanged.** The server matches `/mcp` and `/healthz` exactly as they arrive; it resolves no `..`, `.` or percent-encoding. Do not rely on it for path normalisation, and do not expose more than these two paths.
 - Answers on `/mcp` are plain JSON, never a stream: no SSE or buffering settings are needed.
@@ -295,7 +335,7 @@ curl -s -X POST "$BASE/mcp" \
 docker logs -f kanboard-mcp
 ```
 
-- One JSON line per request (`http request`) with `req_id`, `method`, `path`, `status`, `duration_ms`, the caller's `user` and `user_verified`. `user` is the name the request claims; `user_verified: true` means a Kanboard call with those credentials succeeded in that request. Never a token, a header or a body.
+- One JSON line per request (`http request`) with `req_id`, `method`, `path`, `status`, `duration_ms`, the caller's `user` and `user_verified`. `user` is the name the request claims; `user_verified: true` means Kanboard answered a call made with those credentials with HTTP 2xx in that request (it answers 401 to wrong ones). `false` means none was, for example for `initialize`, `tools/list`, a refusal or wrong credentials. Never a token, a header or a body.
 - A request in delegated mode also names the person (`on_behalf_of`, `delegated: true`); a refusal by its rules names the reason (`refused`).
 - `/healthz` requests appear only with `LOG_LEVEL=debug`.
 - Keep `LOG_LEVEL` at `info` on a shared server: `debug` and `trace` log details of every caller's Kanboard calls, and the server warns about it at start.
@@ -322,15 +362,15 @@ docker logs -f kanboard-mcp
 | Tool result `MCP error -32602: Tool <name> not found` | The tool is not registered: a write tool in read-only mode, or `attach_file_to_task` over HTTP | Expected. Use a tool from `tools/list`. |
 | Tool result `UPSTREAM_ERROR` or `TIMEOUT` | The server cannot reach Kanboard, or Kanboard is slow | Check `KANBOARD_URL`, DNS and firewall from where the server runs (inside the container); raise `KANBOARD_TIMEOUT_MS` if Kanboard is just slow. |
 | Tool result `UPSTREAM_ERROR … Kanboard answered with a redirect (HTTP 301), which is not followed` | `KANBOARD_URL` is not the final address: `http://` where Kanboard redirects to `https://`, a host that redirects to another one, a missing path prefix | Set `KANBOARD_URL` to the address the redirect points to; the server's log names it (`location`, level `warn`). Over HTTP the server never follows a redirect: it would send callers' requests and credentials wherever the answer points. |
-| Tool result `UPSTREAM_ERROR … Kanboard's answer is larger than this server reads (limit: 6 MiB per answer). …` <!-- PENDING-MEASUREMENT --> | One answer of Kanboard is larger than a quarter of `KANBOARD_MCP_HTTP_UPSTREAM_BUDGET_MB`: usually `list_tasks` for a project with thousands of tasks, or `list_comments` for a task with very long comments | Narrow the call: `search_tasks` with a query, or a smaller project. If the project is simply that large, raise the budget together with the heap limit and the container limit ([Size the memory](#size-the-memory)). Repeating the call does not help. |
-| Tool result `UPSTREAM_ERROR … This server is holding too much Kanboard data for other requests right now. …` | The requests in flight hold `KANBOARD_MCP_HTTP_UPSTREAM_BUDGET_MB` (24 MiB <!-- PENDING-MEASUREMENT -->) of Kanboard answers together | Repeat the call in a moment. If it keeps happening, callers ask for large lists at the same time, or do not take their answers: narrow the calls, or raise the budget together with the memory ([Size the memory](#size-the-memory)). |
+| Tool result `UPSTREAM_ERROR … Kanboard's answer is larger than this server reads (limit: 6 MiB per answer). …` | One answer of Kanboard is larger than a quarter of `KANBOARD_MCP_HTTP_UPSTREAM_BUDGET_MB`: usually `list_tasks` for a project with thousands of tasks, or `list_comments` for a task with very long comments | Narrow the call: `search_tasks` with a query, or a smaller project. If the project is simply that large, raise the budget together with the heap limit and the container limit ([Size the memory](#size-the-memory)). Repeating the call does not help. |
+| Tool result `UPSTREAM_ERROR … This server is holding too much Kanboard data for other requests right now. …` | The requests in flight hold `KANBOARD_MCP_HTTP_UPSTREAM_BUDGET_MB` (24 MiB) of Kanboard answers together | Repeat the call in a moment. If it keeps happening, callers ask for large lists at the same time, or do not take their answers: narrow the calls, or raise the budget together with the memory ([Size the memory](#size-the-memory)). |
 | `503` `Server busy: too many requests are being served. Retry in a moment.` | 32 requests to `/mcp` (or the number set with `KANBOARD_MCP_HTTP_MAX_IN_FLIGHT`) are in flight at the same time | Retry after the `Retry-After` header (1 s). If it keeps happening, Kanboard is slow or the callers send too much at once: limit them in the proxy, or raise `KANBOARD_MCP_HTTP_MAX_IN_FLIGHT` if the server has the memory for it ([Limits](../reference/http-transport.md#limits)). |
 | A connection is closed without an answer to the second of two requests | The client sent the second request while the first was still being executed (HTTP pipelining) | Send one request at a time per connection, or use one connection per request. The server logs a warning for such a connection. |
 | Connection refused from the host, container is running | The server listens on `127.0.0.1` inside the container | Set `KANBOARD_MCP_HTTP_HOST=0.0.0.0`. |
 | Start ends with `fatal: Environment configuration is invalid` | `KANBOARD_URL` missing or invalid, or another variable invalid | The message names every failing variable; see the [Configuration reference](../reference/configuration.md#http-transport-variables). |
 | Start ends with `[kanboard-mcp] Unknown argument: …` (exit code 1) | A mistyped option: the HTTP transport refuses unknown arguments | Valid: `--transport <stdio\|http>`, `--read-only`. |
-| Start ends with `Error: default level:<value> must be included in custom levels` and a stack trace | `LOG_LEVEL` is set but empty, or not a level | Unset it, or set `trace`, `debug`, `info`, `warn`, `error` or `fatal`. |
-| Start ends with `fatal: delegation (KANBOARD_MCP_HTTP_DELEGATE_USERS): …` | Two delegating accounts, or an account and `jsonrpc`, differ only in case, accents or trailing blanks | List each account once, exactly as Kanboard writes it ([Delegated mode](../reference/delegated-mode.md#start-refusals)). |
+| Start ends with `fatal: Environment configuration is invalid:` and `• LOG_LEVEL: LOG_LEVEL must be one of "trace", "debug", "info", "warn", "error", "fatal"` | `LOG_LEVEL` is not one of these levels (an empty one counts as unset, so `info`) | Set one of the six levels, or unset it. |
+| Start ends with `fatal: delegation (KANBOARD_MCP_HTTP_DELEGATE_USERS): …` | Two delegating accounts, or an account and `jsonrpc`, differ only in case, accents, trailing blanks or invisible format characters (the message names the first three) | List each account once, exactly as Kanboard writes it ([Delegated mode](../reference/delegated-mode.md#start-refusals)). |
 
 ## See also
 

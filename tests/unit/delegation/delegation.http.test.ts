@@ -356,7 +356,7 @@ describe("createHttpServer: a delegation that must never serve", () => {
   ])("refuses to start with %s", (_name, users) => {
     expect(() => createHttpServer({ ...base, delegation: { users } })).toThrow(ConfigError);
     expect(() => createHttpServer({ ...base, delegation: { users } })).toThrow(
-      /differ only in case, accents or trailing blanks|is listed twice/,
+      /differ only in case, accents, invisible characters or trailing blanks|is listed twice/,
     );
   });
 
@@ -382,7 +382,7 @@ describe("createHttpServer: a delegation that must never serve", () => {
   ])("refuses to start with another spelling of the application API user: %s", (_name, users) => {
     expect(() => createHttpServer({ ...base, delegation: { users } })).toThrow(ConfigError);
     expect(() => createHttpServer({ ...base, delegation: { users } })).toThrow(
-      /differs from the application API user "jsonrpc" only in case, accents or trailing blanks/,
+      /differs from the application API user "jsonrpc" only in case, accents, invisible characters or trailing blanks/,
     );
   });
 
@@ -429,7 +429,7 @@ describe("createHttpServer: a delegation that must never serve", () => {
     const start = runHttp(env);
 
     await expect(start).rejects.toThrow(ConfigError);
-    await expect(start).rejects.toThrow(/differ only in case, accents or trailing blanks/);
+    await expect(start).rejects.toThrow(/differ only in case, accents, invisible characters or trailing blanks/);
   });
 
   it("starts with a list and a cache between 0 and 60 seconds", () => {

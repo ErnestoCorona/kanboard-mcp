@@ -87,9 +87,11 @@ import { parseBasicAuthorization, type RequestCredentials } from "./http-auth.js
  * credentials reaches the first row (99 MiB of the 121 MiB measured with 32
  * in flight). A burst of 250 connections with such bodies and made-up
  * credentials, read or not read, stayed at 36 MiB of heap in use after
- * collection, 152 MiB before it and 389 MiB of resident memory, whatever they
+ * collection, 152 MiB before it, whatever they
  * asked for (`tools/list`, `ping`, an unknown tool, an argument that is
- * refused).
+ * refused). Resident memory is another matter: those bodies cost the process
+ * 250-423 MiB in a Linux container and 600-790 MiB on macOS while they
+ * arrive, whatever the limits (see the deploy how-to).
  *
  * Resident memory is more than the heap, and it is what a container limit
  * has to cover: the answers of Kanboard are bytes outside the heap while they

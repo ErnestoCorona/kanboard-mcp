@@ -521,7 +521,7 @@ function checkDelegation(delegation: DelegationOptions | undefined): void {
     if (fold === appUserFold) {
       throw new ConfigError(
         `delegation (KANBOARD_MCP_HTTP_DELEGATE_USERS): the service account "${user}" differs from the ` +
-          `application API user "${JSONRPC_USERNAME_APP_MODE}" only in case, accents or trailing blanks. ` +
+          `application API user "${JSONRPC_USERNAME_APP_MODE}" only in case, accents, invisible characters or trailing blanks. ` +
           "Kanboard may take it for that user, which acts with administrator rights and can never delegate",
       );
     }
@@ -534,7 +534,7 @@ function checkDelegation(delegation: DelegationOptions | undefined): void {
     if (other !== undefined) {
       throw new ConfigError(
         `delegation (KANBOARD_MCP_HTTP_DELEGATE_USERS): the service accounts "${other}" and "${user}" differ ` +
-          "only in case, accents or trailing blanks. Kanboard may take them for one account: list each " +
+          "only in case, accents, invisible characters or trailing blanks. Kanboard may take them for one account: list each " +
           "account once, exactly as Kanboard writes it",
       );
     }
@@ -832,9 +832,9 @@ function limitFlushTime(res: ServerResponse, socket: Socket, ms: number): void {
  * @throws {RangeError} when `limits.maxUpstreamBytesInFlight` is not a whole
  *   number of bytes, zero or more.
  * @throws {ConfigError} when `delegation` names no account, names `jsonrpc`
- *   (in any spelling that differs only in case, accents or trailing blanks),
+ *   (in any spelling that differs only in case, accents, invisible characters or trailing blanks),
  *   names an account with a blank before or after it, names two accounts that
- *   differ only in case, accents or trailing blanks (or one account twice),
+ *   differ only in case, accents, invisible characters or trailing blanks (or one account twice),
  *   or asks for a cache outside 0 to 60 seconds.
  *
  * @example

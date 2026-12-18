@@ -59,7 +59,7 @@ Project results never contain the project's public-access `token`, nor the `publ
 | `list_tasks` | read-only | `project_id` | `status_id` (default `1` = open; `0` = closed), `limit` (default 25 over HTTP; all over stdio), `offset` | `{ tasks, project_id, status_id, total, limit, offset }` |
 | `get_task` | read-only | `task_id` | `include`: `["comments"]`, `["subtasks"]` or both | The task (see [Task results](#task-results)); with `include`, also `comments` (first 25, as `list_comments` returns them) and `subtasks` (first 100), in the same call. A missing task is `FORBIDDEN` with a personal token, `NOT_FOUND` with the application token and in delegated mode ([Errors](./errors.md#a-task-or-project-that-does-not-exist)) |
 | `list_my_tasks` | read-only | a project: `project_id` / `project_identifier` (or `.kanboard.yaml` in stdio) | `limit` (default 25 over HTTP; all over stdio), `offset` | Open tasks of that project assigned to the caller (Kanboard query `assignee:me status:open`); in app mode there is no user behind `me`, and the result means nothing. In delegated mode the person's: `status:open assignee:<person id>` |
-| `list_overdue_tasks` | read-only | — | `scope` (`mine` default, `all`, `project`), `project_id` / `project_identifier` (for `project`), `limit` (default 25 over HTTP; all over stdio), `offset` | Open tasks whose due date has passed. `all` calls Kanboard's `getOverdueTasks`, which needs an administrator or the application token (`FORBIDDEN` otherwise); in delegated mode it means the person's visible projects |
+| `list_overdue_tasks` | read-only | — | `scope` (`mine` default, `all`, `project`), `project_id` / `project_identifier` (for `project`), `limit` (default 25 over HTTP; all over stdio), `offset` | Open tasks whose due date has passed: `{ tasks, total, limit, offset }`, and `unenriched` when Kanboard's overdue list names tasks the caller cannot read in full (see [below](#list_overdue_tasks)). `all` calls Kanboard's `getOverdueTasks`, which needs an administrator or the application token (`FORBIDDEN` otherwise); in delegated mode it means the person's visible projects |
 | `create_task` | writing | `project_id`, `title` | `column_id`, `swimlane_id`, `owner_id`, `category_id`, `color_id`, `priority` (0–3), `description`, `date_due`, `tags` (array of strings), `score`, `reference` | All defaults from `.kanboard.yaml` apply when fields are omitted |
 | `update_task` | writing, destructive | `task_id` | `title`, `description`, `color_id`, `owner_id`, `creator_id`, `date_due`, `category_id`, `score`, `priority`, `reference`, `tags`, `date_started` | Partial update — reassigns owners, edits content. Column and swimlane: `move_task_position`; open / closed: `close_task`, `reopen_task` |
 | `delete_task` | writing, destructive | `task_id`, `confirm: true` | — | Confirm-gated |
@@ -74,6 +74,13 @@ Project results never contain the project's public-access `token`, nor the `publ
 - `assigned_to_me: true` keeps the tasks whose `owner_id` is your own user id (from `getMe`; in delegated mode the person's id from the header), after the search; the query is not rewritten.
 - In delegated mode a query that uses `me` (`assignee:me`, `creator:me`, `subtask:assignee:me`, in any spelling Kanboard could read as `me`) is refused with `VALIDATION_ERROR`: Kanboard would read it as the service account. Use `assigned_to_me: true`.
 - Result: `{ tasks, total, limit, offset, project_id, query }` (`project_id` is `null` with `all_projects`). Without `limit`: the first 25 matches over HTTP, every match over stdio (`limit: null`), as for every other list.
+
+### `list_overdue_tasks`
+
+- Kanboard's overdue calls answer short rows; the tool reads every task of the page in full by id, with names, tags and an absolute `url` ([Task results](#task-results)).
+- Kanboard's overdue list can name tasks of projects the caller cannot read in full: an administrator's `scope: "all"` covers every project, and an assignment stays after its user left the project. Such tasks do not fail the list: when Kanboard refuses the reading of the page with 403, or its id search does not return a task of it, each project of the page is read on its own, and the tasks of a project that cannot be read are returned under `unenriched`, with Kanboard's overdue fields only: `{ id, project_id, title, date_due, owner_id, creator_id }`. Any other failure still fails the call.
+- `unenriched` is present only when it has an entry. `total`, `limit` and `offset` count both lists: a page holds `tasks` and `unenriched` together. `tasks` stays sorted by task id; `unenriched` holds the rows project by project.
+- In delegated mode there is no `unenriched`: a task that cannot be read in full fails the call, as every read does there.
 
 ## Batch Operations (1 tool)
 
@@ -132,7 +139,7 @@ Over HTTP, a listed service account may read on behalf of a person ([Delegated m
 | `list_tasks` | The project must be visible |
 | `search_tasks` | The project must be visible; `all_projects` searches the visible projects (at most 20); `assigned_to_me` uses the person's id; `me` in the query is refused (`VALIDATION_ERROR`) |
 | `list_my_tasks` | The person's open tasks: `status:open assignee:<person id>` |
-| `list_overdue_tasks` | `mine`: the person's overdue tasks in the visible projects; `all`: every overdue task of the visible projects; `project`: that project, if visible |
+| `list_overdue_tasks` | `mine`: the person's overdue tasks in the visible projects; `all`: every overdue task of the visible projects; `project`: that project, if visible. Never `unenriched` |
 | `get_task` | The task's project must be visible, also for its tags, comments and subtasks |
 | `list_comments`, `list_subtasks` | Released only when the task is in a visible project when they have been read |
 
@@ -179,7 +186,7 @@ Note: a Kanboard without `application_url` builds its own URLs on `http://localh
 
 "Project check" is the `getProjectById` / `getProjectByIdentifier` call that validates the project (once per process in stdio, on every call over HTTP). A "batch" is one JSON-RPC batch request (one HTTP round trip); no batch is sent for an empty page.
 
-The enrichment batch of a task list stays bounded however long the list is (an unpaged stdio list can hold thousands of tasks): one `searchTasks "id:..."` item asks for at most 100 ids, and one batch carries at most 500 items. A larger enrichment is split into `ceil(items / 500)` batches, sent one after the other; a failed item in any of them fails the tool call. For N tasks:
+The enrichment batch of a task list stays bounded however long the list is (an unpaged stdio list can hold thousands of tasks): one `searchTasks "id:..."` item asks for at most 100 ids, and one batch carries at most 500 items. A larger enrichment is split into `ceil(items / 500)` batches, sent one after the other; a failed item in any of them fails the tool call (`list_overdue_tasks` reads each project on its own after a 403 or a task the search did not return: see [above](#list_overdue_tasks)). For N tasks:
 
 - tasks read by id (`get_task`, `list_tasks`, `list_overdue_tasks`): items = `ceil(N_p / 100)` `searchTasks` per project p + N `getTaskTags` + one `getProjectUsers` per project that needs it;
 - `searchTasks` rows (`search_tasks`, `list_my_tasks`): items = N `getTaskTags` + one `getProjectUsers` per project that needs it.

@@ -6,12 +6,12 @@
 
 A [Model Context Protocol](https://modelcontextprotocol.io/) server that brings your [Kanboard](https://kanboard.org/) board into Claude Code, Claude Desktop, Cursor, Cline, Zed, and beyond — so your agent can read, plan, and update tasks the same way you would.
 
-**Typed, annotated tools · stdio and HTTP · JSON-RPC batching · Dual authentication · TypeScript strict · 2955 tests**
+**Typed, annotated tools · stdio and HTTP · JSON-RPC batching · Dual authentication · TypeScript strict · 3076 tests**
 
 [![npm version](https://img.shields.io/npm/v/@ernestocorona/kanboard-mcp.svg?color=cb3837&logo=npm)](https://www.npmjs.com/package/@ernestocorona/kanboard-mcp)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
 [![Node.js >=22](https://img.shields.io/badge/node-%3E%3D22-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
-[![Tests](https://img.shields.io/badge/tests-2955%20passing-brightgreen.svg)](#development)
+[![Tests](https://img.shields.io/badge/tests-3076%20passing-brightgreen.svg)](#development)
 [![TypeScript Strict](https://img.shields.io/badge/typescript-strict-3178c6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![MCP Compatible](https://img.shields.io/badge/MCP-compatible-7c3aed)](https://modelcontextprotocol.io/)
 
@@ -56,7 +56,7 @@ The same flow works for every kind of board work — pulling overdue tasks, open
 - **Walk-up project resolver** (stdio) — drop one `.kanboard.yaml` at your repo root, every tool auto-resolves the project context. Switch repos, your agent switches boards.
 - **Zero runtime HTTP dependencies** — native Node 22 `fetch`, 4 production deps total. Audit surface is intentionally tiny.
 - **Pino structured logging with automatic secret redaction** — token values never reach stdout, stderr, or any log line, at any log level.
-- **TypeScript strict mode** + **2955 unit tests** across 108 test files. Integration suite gated against accidental writes to non-sandbox projects.
+- **TypeScript strict mode** + **3076 unit tests** across 108 test files. Integration suite gated against accidental writes to non-sandbox projects.
 - **Smart retries for reads only** — idempotent calls retry transparently on transient HTTP failures (429 / 502 / 503 / 504); mutations never retry.
 - **Hard per-request timeouts** — every JSON-RPC call runs under `AbortSignal.timeout()` (default 15 s, configurable via `KANBOARD_TIMEOUT_MS`). Requests cannot hang the agent indefinitely — slow or unresponsive backends surface as a `TIMEOUT` tool result your agent can recover from.
 - **Debuggable from day one** — speaks plain MCP over stdio, so the [official MCP Inspector](https://github.com/modelcontextprotocol/inspector) works out of the box. Inspect schemas, fire individual tool calls, watch JSON-RPC traffic in a browser UI. See [Debugging with MCP Inspector](./docs/how-to/debug-with-mcp-inspector.md).
@@ -176,7 +176,8 @@ KANBOARD_URL=https://your-kanboard.example.com npx -y @ernestocorona/kanboard-mc
 - The server holds **no Kanboard token**: every request sends `Authorization: Basic base64(<username>:<api_token>)`, and Kanboard's ACL for that user decides what it sees. Use API tokens: Kanboard also accepts an account's password there unless two-factor authentication is on. `KANBOARD_USERNAME`, `KANBOARD_API_TOKEN` and `KANBOARD_AUTH_MODE` are not read.
 - `POST /mcp` (stateless, JSON, one message per request) and `GET /healthz`, matched exactly. Default address `127.0.0.1:3001`.
 - The application user `jsonrpc` is refused unless `KANBOARD_MCP_HTTP_ALLOW_APP_MODE=true`; requests with a browser `Origin` are refused unless allowed; a redirect of the Kanboard endpoint is not followed; `.kanboard.yaml` is not read (pass `project_id` or `project_identifier`) and `attach_file_to_task` is not offered.
-- Bounded for callers without valid credentials and with them: 1 MiB per body, 32 requests in flight (one more gets `503` with `Retry-After: 1`), 24 MiB <!-- PENDING-MEASUREMENT --> of Kanboard answers held at the same time, 6 MiB <!-- PENDING-MEASUREMENT --> per answer, 4 096 characters per error text. Lists page by default (25 tasks or comments, 100 of anything else).
+- Bounded for callers without valid credentials and with them: 1 MiB per body, 32 requests in flight (one more gets `503` with `Retry-After: 1`), 24 MiB of Kanboard answers held at the same time, 6 MiB per answer, 4 096 characters per error text. Lists page by default (25 tasks or comments, 100 of anything else).
+- Memory: with the defaults give Node.js a 512 MiB heap (`NODE_OPTIONS=--max-old-space-size=512`) and the container at least 1.25 GiB; a small profile (8 in flight, budget 8 MiB, heap 192 MiB) was measured in 384 MiB. Clients retry a `503` after `Retry-After`.
 - `--read-only` registers only the read tools — the right setting for an assistant.
 - **Delegated mode** (`KANBOARD_MCP_HTTP_DELEGATION=true`, off by default): a listed service account reads on behalf of a person named by `X-Kanboard-On-Behalf-Of-User-Id`, with the read tools only and only in the projects both share.
 - With Docker, append `--transport http` after the image name and set `KANBOARD_MCP_HTTP_HOST=0.0.0.0`; the image's default stays stdio.
@@ -188,7 +189,7 @@ KANBOARD_URL=https://your-kanboard.example.com npx -y @ernestocorona/kanboard-mc
 | `KANBOARD_MCP_HTTP_ALLOWED_ORIGINS` | none |
 | `KANBOARD_MCP_HTTP_ALLOW_APP_MODE` | `false` |
 | `KANBOARD_MCP_HTTP_MAX_IN_FLIGHT` | `32` (1–256) |
-| `KANBOARD_MCP_HTTP_UPSTREAM_BUDGET_MB` | `24` <!-- PENDING-MEASUREMENT --> (8–4096) |
+| `KANBOARD_MCP_HTTP_UPSTREAM_BUDGET_MB` | `24` (8–4096) |
 | `KANBOARD_MCP_HTTP_DELEGATION` / `KANBOARD_MCP_HTTP_DELEGATE_USERS` / `KANBOARD_MCP_HTTP_DELEGATION_CACHE_SECONDS` | `false` / none / `60` (0–60) |
 | `KANBOARD_MCP_READ_ONLY`, `KANBOARD_TIMEOUT_MS`, `LOG_LEVEL` | `false`, `15000`, `info` |
 
@@ -354,13 +355,13 @@ You can still override per call by passing `project_id` explicitly. The file is 
 | `KANBOARD_AUTH_MODE` | No | `personal` | `personal` (acts as a Kanboard user) or `app` (service identity). Not read over HTTP. |
 | `KANBOARD_USERNAME` | stdio, personal mode | — | Your Kanboard login username. Not read over HTTP. |
 | `KANBOARD_TIMEOUT_MS` | No | `15000` | Per-request HTTP timeout in milliseconds |
-| `LOG_LEVEL` | No | `info` | Pino log level: `trace`, `debug`, `info`, `warn`, `error`, `fatal` (leave it unset rather than empty) |
+| `LOG_LEVEL` | No | `info` | Pino log level: `trace`, `debug`, `info`, `warn`, `error`, `fatal` |
 | `KANBOARD_MCP_TRANSPORT` | No | `stdio` | `stdio` or `http` (`--transport` wins) |
 | `KANBOARD_MCP_READ_ONLY` | No | `false` | `true` registers only the read tools (`--read-only` wins) |
 
 The HTTP transport has nine more (`KANBOARD_MCP_HTTP_*`, [listed above](#run-as-a-shared-http-server)); every variable with its rules: [Configuration reference](./docs/reference/configuration.md).
 
-When are they checked? Over **stdio** a missing or invalid credential variable does not stop the server: it starts in degraded mode, `tools/list` works, and every tool call answers `CONFIG_ERROR` with the reason until the environment is fixed. An invalid `KANBOARD_MCP_READ_ONLY`, `KANBOARD_MCP_TRANSPORT` or `LOG_LEVEL` stops it. Over **HTTP** every variable is checked before the port opens, and any invalid value stops the start with a message that names it. Neither transport checks the token at start: a wrong one shows up at the first tool call as `AUTH_FAILED`.
+When are they checked? Over **stdio** a missing or invalid credential variable does not stop the server: it starts in degraded mode, `tools/list` works, and every tool call answers `CONFIG_ERROR` with the reason until the environment is fixed. The same holds for an empty or unknown `LOG_LEVEL`. An invalid `KANBOARD_MCP_READ_ONLY` or `KANBOARD_MCP_TRANSPORT` stops it. Over **HTTP** every variable is checked before the port opens, and any invalid value stops the start with a message that names it; an empty one counts as not set. Neither transport checks the token at start: a wrong one shows up at the first tool call as `AUTH_FAILED`.
 
 ### `.kanboard.yaml` schema
 
@@ -411,7 +412,7 @@ npm install
 npm run typecheck       # tsc --noEmit (TypeScript strict mode)
 npm run lint            # ESLint flat config
 npm run lint:fix        # ESLint with auto-fix
-npm run test            # 2955 unit tests, no network (default for `npm test`)
+npm run test            # 3076 unit tests, no network (default for `npm test`)
 npm run test:int        # integration tests (requires .env + RUN_INTEGRATION=1)
 npm run build           # tsup ESM bundle → dist/
 npm run dev             # tsup watch mode
