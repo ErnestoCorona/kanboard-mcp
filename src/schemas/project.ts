@@ -5,7 +5,7 @@
  * getProjectByIdentifier responses.
  *
  * @well-known fields: id, name, identifier, description, is_active,
- * is_public, is_private, token, owner_id, default_swimlane,
+ * is_public, is_private, token (parsed, never output — S21), owner_id, default_swimlane,
  * show_default_swimlane, start_date, end_date, url.
  *
  * @permissively-included fields: priority_default, priority_start,
@@ -27,6 +27,18 @@ import {
 import type { Project, ProjectUrl } from "../shared/types.js";
 
 /**
+ * Keep only `board` and `list`: the other URLs of a public project
+ * (`public_board`, `rss_feed`, `ical_feed`) carry its access token (S21).
+ * A plain string (older Kanboard) is the board URL. Empty when absent; the
+ * handler makes both absolute (S20).
+ */
+function toProjectUrl(url: { board: string; list: string } | string | null | undefined): ProjectUrl {
+  if (typeof url === "string") return { board: url, list: "" };
+  if (url === null || url === undefined) return { board: "", list: "" };
+  return { board: url.board, list: url.list };
+}
+
+/**
  * Zod schema for Kanboard Project.
  * Output type matches {@link Project} from `src/shared/types.ts`.
  */
@@ -46,8 +58,8 @@ export const ProjectSchema = z
     is_public: kanboardBoolean,
     is_private: kanboardBoolean,
 
-    // Token (optional — only returned in some contexts)
-    token: z.string().optional().default(""),
+    // `token` (public-access token) is deliberately not read: any value is
+    // accepted by .passthrough() and never output (spec S21).
 
     // Foreign keys
     owner_id: nullableForeignKey,
@@ -60,12 +72,14 @@ export const ProjectSchema = z
     start_date: epochSeconds,
     end_date: epochSeconds,
 
-    // Kanboard v1.2+ returns an object {board, list} — older versions may return a plain string
+    // Kanboard v1.2+ returns an object {board, list} (+ public_board / feed URLs
+    // carrying the token for public projects) — older versions a plain string
     url: z
       .union([
         z.object({ board: z.string(), list: z.string() }).passthrough(),
         z.string(),
       ])
+      .nullable()
       .optional(),
 
     // Permissively-included numeric config fields
@@ -89,13 +103,11 @@ export const ProjectSchema = z
       is_active: data.is_active,
       is_public: data.is_public,
       is_private: data.is_private,
-      token: data.token,
       owner_id: data.owner_id,
       default_swimlane: data.default_swimlane,
       show_default_swimlane: data.show_default_swimlane,
       start_date: data.start_date,
       end_date: data.end_date,
-      // Pass through as-is: object {board,list} or plain string; "" when absent
-      url: (data.url as ProjectUrl | string | undefined) ?? "",
+      url: toProjectUrl(data.url),
     }),
   );

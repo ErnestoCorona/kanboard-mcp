@@ -29,9 +29,9 @@ export { isoToEpoch } from "./dates.js";
 
 // Entity schemas
 export { ProjectSchema } from "./project.js";
-export { TaskSchema } from "./task.js";
+export { TaskSchema, TaskRowSchema, OverdueTaskRowSchema } from "./task.js";
 export { SubtaskSchema } from "./subtask.js";
-export { CommentSchema } from "./comment.js";
+export { CommentSchema, TaskCommentSchema } from "./comment.js";
 export { ColumnSchema } from "./column.js";
 export { CategorySchema } from "./category.js";
 export { SwimlaneSchema } from "./swimlane.js";

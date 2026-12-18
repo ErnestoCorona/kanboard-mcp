@@ -22,8 +22,13 @@ import { z } from "zod";
  * ISO 8601 string | null.
  *
  * - 0, "0", "", null → null
- * - Positive integer n → `new Date(n * 1000).toISOString()`
+ * - Positive number n → `new Date(n * 1000).toISOString()` (a fraction is kept
+ *   as milliseconds)
  * - Non-finite or negative → null (lenient: treat as "no date")
+ * - Beyond what a `Date` can hold (more than 8,640,000,000,000 seconds) → null
+ *   as well. `toISOString` throws a `RangeError` for such a date, and a schema
+ *   that throws fails the whole answer it is part of with an internal error
+ *   instead of refusing one row.
  *
  * @well-known Applies to: date_creation, date_modification, date_due,
  * date_started, date_moved, date_completed, date, lock_expiration_date.
@@ -35,7 +40,9 @@ export const epochSeconds = z
     if (v === null || v === "" || v === "0" || v === 0) return null;
     const n = typeof v === "string" ? Number(v) : v;
     if (!Number.isFinite(n) || n <= 0) return null;
-    return new Date(n * 1000).toISOString();
+    const date = new Date(n * 1000);
+    // An invalid Date: the value is outside the range a Date can hold.
+    return Number.isNaN(date.getTime()) ? null : date.toISOString();
   });
 
 /** Inferred output type from {@link epochSeconds}. */
