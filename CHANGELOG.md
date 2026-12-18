@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.1] — 2026-12-18
+
 ### Added
 
 - **`list_my_tasks` without a project over HTTP** (personal token and delegated mode) — the open tasks assigned to the caller in every project the caller may see, in one call: the caller's active projects, in delegated mode the projects the person shares with the service account. One `searchTasks(<project>, "status:open assignee:<user id>")` per project, all in one JSON-RPC batch; the user id comes from `getMe` (asked at the same time as the projects) or, in delegated mode, from the header, and Kanboard's `me` is never sent. Every row must be assigned to that id and carry the project of its search, and every search must succeed, or the call fails without any task. The result is the one of 0.4.0, `{ tasks, total, limit, offset }`, with the tasks of all projects sorted by id, `total` over all of them and the first 25 without `limit`. Cost for 36 projects (measured against the fake Kanboard of the tests): 3 round trips with a personal token (63 JSON-RPC calls), in delegated mode 3 with the person's projects cached (88 calls) and 5 on a cache miss (126 calls); in memory, one call whose batch of searches is a 5.5 MiB answer peaked at about 62 MiB of heap above idle before collection and held 1.3 MiB once answered. With a project the tool behaves as before; over stdio a call without a project still takes the project of `.kanboard.yaml`.
@@ -306,6 +308,7 @@ SDD change: `mcp-kanboard-v0.3.0-public-ready` (engram topic family `sdd/mcp-kan
 - Integration tests against a live Kanboard instance have not been executed; OQ-01 (JSON-RPC batch support) is verified by harness but pending real-instance confirmation.
 - 7 backlog items deferred to v0.2 — see `v0.2-backlog.md`.
 
+[0.4.1]: https://github.com/ErnestoCorona/kanboard-mcp/releases/tag/v0.4.1
 [0.4.0]: https://github.com/ErnestoCorona/kanboard-mcp/releases/tag/v0.4.0
 [0.3.1]: https://github.com/ErnestoCorona/kanboard-mcp/releases/tag/v0.3.1
 [0.3.0]: https://github.com/ErnestoCorona/kanboard-mcp/releases/tag/v0.3.0
