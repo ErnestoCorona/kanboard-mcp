@@ -6,9 +6,19 @@
  * result semantics — api-client is transport-agnostic.
  *
  * Three private decoder shapes:
- * - `#decodeGetSingle` — null → NotFoundError; Zod fail → ValidationError.
+ * - `#decodeGetSingle` — null → NotFoundError; Zod fail → ResponseSchemaError
+ *   (UPSTREAM_ERROR: Kanboard's answer is wrong, not the caller's input).
+ *   `false` for a project looked up by identifier or name is Kanboard's "not
+ *   found or not accessible" → ProjectUnavailableError (NOT_FOUND).
  * - `#decodeGetList`   — false → KanboardApiError; parse each item, drop malformed.
  * - `#decodeMutation`  — false → KanboardApiError; integer → number; true → undefined.
+ *
+ * URLs (spec S20): task and project URLs leave this class absolute — Kanboard's
+ * own value when it is an absolute http(s) URL, otherwise built from the
+ * configured KANBOARD_URL (`ApiClient.baseUrl`).
+ *
+ * `readBatch` reads several things in ONE JSON-RPC batch (one HTTP round trip),
+ * each answer decoded exactly like its single-call method.
  *
  * `getMe()` cache: kicked off eagerly in the ctor (eager-but-non-fatal).
  * The rejected promise is stored and surfaces only when `getMe()` is awaited.
@@ -18,13 +28,21 @@ import type { Logger } from "pino";
 import type { ZodTypeAny, ZodError, ZodIssue } from "zod";
 import {
   KanboardApiError,
+  EntityUnavailableError,
   NotFoundError,
+  ProjectUnavailableError,
+  ResponseSchemaError,
   ValidationError,
   AuthError,
+  type LenientEntity,
 } from "../shared/errors.js";
 import type {
   Project,
+  ProjectUrl,
   Task,
+  TaskRow,
+  TaskComment,
+  OverdueTaskRow,
   Subtask,
   Column,
   Category,
@@ -39,6 +57,9 @@ import { BATCH_TASK_CAP } from "../shared/constants.js";
 import {
   ProjectSchema,
   TaskSchema,
+  TaskRowSchema,
+  OverdueTaskRowSchema,
+  TaskCommentSchema,
   SubtaskSchema,
   ColumnSchema,
   CategorySchema,
@@ -55,6 +76,13 @@ import type { ApiClient } from "./api-client.js";
 export interface KanboardHandlerOptions {
   apiClient: ApiClient;
   logger?: Logger;
+  /**
+   * Fire the `getMe` call in the constructor (default `true`: the stdio
+   * contract below). `false`: the call is made by the first `getMe()` instead,
+   * so building a handler makes no network call. The HTTP transport builds one
+   * handler per request, and `initialize` / `tools/list` must not reach Kanboard.
+   */
+  eagerGetMe?: boolean;
 }
 
 // ─── Input types (not Zod — those live in the tools layer) ────────────────
@@ -102,6 +130,51 @@ export interface UpdateTaskInput {
   date_started?: number | string | undefined;
 }
 
+// ─── readBatch ─────────────────────────────────────────────────────────────
+
+/**
+ * What {@link KanboardHandler.readBatch} reads, all in one JSON-RPC batch.
+ * Every entry is one batch item.
+ *
+ * Order of the items (Kanboard runs a batch in order): searches, overdue,
+ * taskTags, projectUsers, comments, subtasks, tasks. With `searchesLast` the
+ * searches come after subtasks; `tasks` are always last. The order is what
+ * delegated mode relies on: a lookup of a task that ran AFTER the task's data
+ * was read decides whether that data is released.
+ */
+export interface ReadBatchRequest {
+  /** `searchTasks(project_id, query)` — results aligned with this array. */
+  searches?: readonly { project_id: number; query: string }[];
+  /** Send the searches after everything that is read by task id (default: first). */
+  searchesLast?: boolean;
+  /** `getOverdueTasksByProject(project_id)` per project id. */
+  overdue?: readonly number[];
+  /** `getTask(task_id)` per task id: always the last items of the batch. */
+  tasks?: readonly number[];
+  /** `getTaskTags(task_id)` per task id. */
+  taskTags?: readonly number[];
+  /** `getProjectUsers(project_id)` per project id. */
+  projectUsers?: readonly number[];
+  /** `getAllComments(task_id)` per task id. */
+  comments?: readonly number[];
+  /** `getAllSubtasks(task_id)` per task id. */
+  subtasks?: readonly number[];
+}
+
+/** Decoded answers of {@link KanboardHandler.readBatch}. */
+export interface ReadBatchResult {
+  /** One row list per `request.searches` entry, same order. */
+  searches: TaskRow[][];
+  taskTags: Map<number, string[]>;
+  projectUsers: Map<number, ProjectMember[]>;
+  comments: Map<number, TaskComment[]>;
+  subtasks: Map<number, Subtask[]>;
+  /** Overdue rows per project id; present only when `request.overdue` was given. */
+  overdue?: Map<number, OverdueTaskRow[]>;
+  /** Tasks per id; present only when `request.tasks` was given. */
+  tasks?: Map<number, Task>;
+}
+
 // ─── MyDashboard shape (composed from getMyDashboard) ─────────────────────
 
 export interface MyDashboard {
@@ -116,10 +189,33 @@ export interface MyDashboard {
 // Private decoder helpers
 // ---------------------------------------------------------------------------
 
+/** A positive integer, given as a number or as a string of digits; anything else is not an id. */
+function lenientId(value: unknown): number | undefined {
+  const id = typeof value === "number" ? value : typeof value === "string" && /^[0-9]+$/.test(value) ? Number(value) : NaN;
+  return Number.isSafeInteger(id) && id > 0 ? id : undefined;
+}
+
+/**
+ * What can be read of an answer its schema refused: `id` and `project_id`,
+ * each only when it is a positive integer or a string of digits. `undefined`
+ * when the answer is not an object or carries neither.
+ */
+function lenientEntity(raw: unknown): LenientEntity | undefined {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const row = raw as Record<string, unknown>;
+  const id = lenientId(row["id"]);
+  const projectId = lenientId(row["project_id"]);
+  if (id === undefined && projectId === undefined) return undefined;
+  return { ...(id === undefined ? {} : { id }), ...(projectId === undefined ? {} : { project_id: projectId }) };
+}
+
 /**
  * Decode a single-entity getter response.
  * - null → NotFoundError
- * - Zod fail → ValidationError
+ * - Zod fail → ResponseSchemaError (UPSTREAM_ERROR): Kanboard's answer does not
+ *   match the contract. VALIDATION_ERROR is reserved for the caller's input.
+ *   The error carries what could be read of the answer ({@link lenientEntity}).
+ *   For `false` it is an EntityUnavailableError: same result, own class.
  * - success → typed entity
  */
 // eslint-disable-next-line @typescript-eslint/no-unnecessary-type-parameters
@@ -132,7 +228,11 @@ function decodeGetSingle<T>(method: string, raw: unknown, schema: ZodTypeAny, lo
   if (!result.success) {
     const msg = result.error.issues.map((i: ZodIssue) => i.message).join("; ");
     logger.warn({ method, error: msg }, "decodeGetSingle: Zod parse failed");
-    throw new ValidationError(method, `${method}: response schema mismatch — ${msg}`, result.error.issues);
+    const message = `${method}: response schema mismatch — ${msg}`;
+    // `false` is Kanboard saying no rather than a malformed entity: the same tool result as any other
+    // mismatch, but a class of its own (see EntityUnavailableError).
+    if (raw === false) throw new EntityUnavailableError(method, message);
+    throw new ResponseSchemaError(method, message, lenientEntity(raw));
   }
 
   return result.data;
@@ -165,6 +265,108 @@ function decodeGetList<T>(method: string, raw: unknown, schema: ZodTypeAny, logg
   }
 
   return items;
+}
+
+/**
+ * Decode `getProjectUsers`: Kanboard returns a sparse `{ user_id: name }` dict
+ * (the value is the display name: full name, or the username without one).
+ * Malformed keys / values are dropped with a warning; sorted by user_id.
+ */
+function decodeProjectUsers(projectId: number, raw: unknown, logger: Logger): ProjectMember[] {
+  if (raw === false || raw === null || raw === undefined) {
+    throw new KanboardApiError(
+      "getProjectUsers",
+      `getProjectUsers failed for project ${String(projectId)}`,
+    );
+  }
+
+  if (typeof raw !== "object" || Array.isArray(raw)) {
+    throw new KanboardApiError(
+      "getProjectUsers",
+      `getProjectUsers: expected dict, got ${Array.isArray(raw) ? "array" : typeof raw}`,
+    );
+  }
+
+  const dict = raw as Record<string, unknown>;
+  const members: ProjectMember[] = [];
+  for (const [key, value] of Object.entries(dict)) {
+    const userId = Number(key);
+    if (!Number.isFinite(userId) || userId <= 0) {
+      logger.warn(
+        { method: "getProjectUsers", projectId, key },
+        "getProjectUsers: dropping malformed user_id key",
+      );
+      continue;
+    }
+    if (typeof value !== "string") {
+      logger.warn(
+        { method: "getProjectUsers", projectId, key, valueType: typeof value },
+        "getProjectUsers: dropping non-string username",
+      );
+      continue;
+    }
+    members.push({ user_id: userId, username: value });
+  }
+
+  members.sort((a, b) => a.user_id - b.user_id);
+  return members;
+}
+
+/**
+ * Decode `getTaskTags`: Kanboard returns `{ tag_id: name }` (`{}` without tags;
+ * `[]` is accepted too). Returns the names in Kanboard's order; non-string
+ * names are dropped with a warning.
+ * - false / null / a scalar → KanboardApiError
+ */
+function decodeTaskTags(taskId: number, raw: unknown, logger: Logger): string[] {
+  if (raw === false) {
+    throw new KanboardApiError("getTaskTags", "getTaskTags failed (Kanboard returned false)");
+  }
+  if (raw === null || typeof raw !== "object") {
+    throw new KanboardApiError(
+      "getTaskTags",
+      `getTaskTags: expected {tag_id: name}, got ${raw === null ? "null" : typeof raw}`,
+    );
+  }
+  const values: unknown[] = Array.isArray(raw) ? raw : Object.values(raw);
+  const names: string[] = [];
+  for (const value of values) {
+    if (typeof value === "string") {
+      names.push(value);
+    } else {
+      logger.warn({ method: "getTaskTags", taskId, valueType: typeof value }, "getTaskTags: dropping non-string tag");
+    }
+  }
+  return names;
+}
+
+/** The error a failed batch item becomes: 401/403 → AuthError, else KanboardApiError. */
+function batchItemError(method: string, error: { code: number; message: string }): KanboardApiError {
+  if (error.code === 401 || error.code === 403) {
+    return new AuthError(method, error.message, { code: error.code });
+  }
+  return new KanboardApiError(method, error.message, { code: error.code });
+}
+
+const ABSOLUTE_HTTP_URL = /^https?:\/\//i;
+
+/** Kanboard's task URL when absolute, else the task view built from `base`. */
+function absoluteTaskUrl(base: string, url: string, taskId: number, projectId: number): string {
+  if (ABSOLUTE_HTTP_URL.test(url)) return url;
+  return `${base}/?controller=TaskViewController&action=show&task_id=${String(taskId)}&project_id=${String(projectId)}`;
+}
+
+/** Kanboard's board / list URLs when absolute, else built from `base`. */
+function absoluteProjectUrl(base: string, url: ProjectUrl, projectId: number): ProjectUrl {
+  const id = String(projectId);
+  return {
+    board: ABSOLUTE_HTTP_URL.test(url.board)
+      ? url.board
+      : `${base}/?controller=BoardViewController&action=show&project_id=${id}`,
+    list: ABSOLUTE_HTTP_URL.test(url.list)
+      ? url.list
+      : `${base}/?controller=TaskListController&action=show&project_id=${id}`,
+  };
 }
 
 /**
@@ -216,16 +418,23 @@ export class KanboardHandler {
   readonly #logger: Logger;
 
   /**
-   * Promise for the getMe() call initiated in the ctor.
+   * Promise for the getMe() call initiated in the ctor (or, with
+   * `eagerGetMe: false`, by the first `getMe()`; `undefined` until then).
    * Eager-but-non-fatal: ctor returns immediately; failure surfaces on first await.
    */
-  #getMePromise: Promise<User>;
+  #getMePromise: Promise<User> | undefined;
 
   public constructor(opts: KanboardHandlerOptions) {
     this.#apiClient = opts.apiClient;
     this.#logger = opts.logger ?? createLogger();
     // Kick off getMe eagerly — non-fatal at ctor time.
-    this.#getMePromise = this.#initGetMe();
+    if (opts.eagerGetMe !== false) void this.#startGetMe();
+  }
+
+  /** Fire the getMe RPC once and keep its promise for every later `getMe()`. */
+  #startGetMe(): Promise<User> {
+    const promise = this.#initGetMe();
+    this.#getMePromise = promise;
     // Guard the eager promise so a NEVER-awaited rejection can't crash the
     // process. Node ≥15 terminates on an unhandled rejection by default. The
     // failure is still surfaced LAZILY to the first `await getMe()` caller
@@ -234,9 +443,10 @@ export class KanboardHandler {
     // unreachable placeholder credentials — never awaits it. Without this no-op
     // handler that background rejection is "unhandled" and kills the server
     // mid-introspect, which is exactly the "eager-but-non-fatal" contract above.
-    void this.#getMePromise.catch(() => {
+    void promise.catch(() => {
       /* surfaced on demand via getMe(); swallowed here to stay non-fatal */
     });
+    return promise;
   }
 
   // ─── getMe cache ──────────────────────────────────────────────────────────
@@ -249,7 +459,15 @@ export class KanboardHandler {
   async #initGetMe(): Promise<User> {
     try {
       const raw = await this.#apiClient.call("getMe", undefined);
-      return UserSchema.parse(raw);
+      const parsed = UserSchema.safeParse(raw);
+      if (!parsed.success) {
+        // Kanboard's answer is malformed: UPSTREAM_ERROR (via the cause), not AUTH_FAILED.
+        throw new KanboardApiError(
+          "getMe",
+          `getMe: response schema mismatch — ${parsed.error.issues.map((i) => i.message).join("; ")}`,
+        );
+      }
+      return parsed.data;
     } catch (err) {
       // Wrap as AuthError so callers get a clear error type.
       if (err instanceof AuthError) throw err;
@@ -272,7 +490,7 @@ export class KanboardHandler {
    * @throws {AuthError} when the initial getMe call failed (wrong token, etc.)
    */
   public getMe(): Promise<User> {
-    return this.#getMePromise;
+    return this.#getMePromise ?? this.#startGetMe();
   }
 
   /**
@@ -282,6 +500,32 @@ export class KanboardHandler {
   public async getMeId(): Promise<number> {
     const user = await this.getMe();
     return user.id;
+  }
+
+  // ─── Absolute URLs (S20) ──────────────────────────────────────────────────
+
+  #withTaskUrl<T extends Task>(task: T): T {
+    return { ...task, url: absoluteTaskUrl(this.#apiClient.baseUrl, task.url, task.id, task.project_id) };
+  }
+
+  #withProjectUrl(project: Project): Project {
+    return { ...project, url: absoluteProjectUrl(this.#apiClient.baseUrl, project.url, project.id) };
+  }
+
+  /**
+   * Decode `getProjectByName` / `getProjectByIdentifier`. Kanboard answers
+   * `false` both for a project that does not exist and for one the caller may
+   * not access: one NOT_FOUND for both ({@link ProjectUnavailableError}).
+   */
+  #decodeProjectLookup(method: string, raw: unknown): Project {
+    if (raw === false) throw new ProjectUnavailableError(method);
+    return this.#withProjectUrl(decodeGetSingle<Project>(method, raw, ProjectSchema, this.#logger));
+  }
+
+  #decodeTaskRows(raw: unknown): TaskRow[] {
+    return decodeGetList<TaskRow>("searchTasks", raw, TaskRowSchema, this.#logger).map((row) =>
+      this.#withTaskUrl(row),
+    );
   }
 
   // ─── Health ───────────────────────────────────────────────────────────────
@@ -309,7 +553,9 @@ export class KanboardHandler {
   public async getMyProjects(): Promise<Project[]> {
     const raw = await this.#apiClient.call("getMyProjects", undefined);
     this.#logger.debug({ method: "getMyProjects" }, "getMyProjects OK");
-    return decodeGetList("getMyProjects", raw, ProjectSchema, this.#logger);
+    return decodeGetList<Project>("getMyProjects", raw, ProjectSchema, this.#logger).map((p) =>
+      this.#withProjectUrl(p),
+    );
   }
 
   /**
@@ -319,27 +565,31 @@ export class KanboardHandler {
   public async getProjectById(projectId: number): Promise<Project> {
     const raw = await this.#apiClient.call("getProjectById", { project_id: projectId });
     this.#logger.debug({ method: "getProjectById" }, "getProjectById OK");
-    return decodeGetSingle("getProjectById", raw, ProjectSchema, this.#logger);
+    return this.#withProjectUrl(decodeGetSingle<Project>("getProjectById", raw, ProjectSchema, this.#logger));
   }
 
   /**
    * Returns a project by name.
-   * @throws {NotFoundError} when not found.
+   * @throws {ProjectUnavailableError} when Kanboard answers `false`: no such
+   *   project, or none the caller may access (NOT_FOUND).
+   * @throws {NotFoundError} when Kanboard answers `null`.
    */
   public async getProjectByName(name: string): Promise<Project> {
     const raw = await this.#apiClient.call("getProjectByName", { name });
     this.#logger.debug({ method: "getProjectByName" }, "getProjectByName OK");
-    return decodeGetSingle("getProjectByName", raw, ProjectSchema, this.#logger);
+    return this.#decodeProjectLookup("getProjectByName", raw);
   }
 
   /**
    * Returns a project by its short identifier (e.g. "PRJ").
-   * @throws {NotFoundError} when not found.
+   * @throws {ProjectUnavailableError} when Kanboard answers `false`: no such
+   *   project, or none the caller may access (NOT_FOUND).
+   * @throws {NotFoundError} when Kanboard answers `null`.
    */
   public async getProjectByIdentifier(identifier: string): Promise<Project> {
     const raw = await this.#apiClient.call("getProjectByIdentifier", { identifier });
     this.#logger.debug({ method: "getProjectByIdentifier" }, "getProjectByIdentifier OK");
-    return decodeGetSingle("getProjectByIdentifier", raw, ProjectSchema, this.#logger);
+    return this.#decodeProjectLookup("getProjectByIdentifier", raw);
   }
 
   /**
@@ -413,7 +663,7 @@ export class KanboardHandler {
     const params = { project_id: input.project_id, status_id: input.status_id ?? 1 };
     const raw = await this.#apiClient.call("getAllTasks", params);
     this.#logger.debug({ method: "getAllTasks" }, "getAllTasks OK");
-    return decodeGetList("getAllTasks", raw, TaskSchema, this.#logger);
+    return decodeGetList<Task>("getAllTasks", raw, TaskSchema, this.#logger).map((t) => this.#withTaskUrl(t));
   }
 
   /**
@@ -423,7 +673,7 @@ export class KanboardHandler {
   public async getTask(taskId: number): Promise<Task> {
     const raw = await this.#apiClient.call("getTask", { task_id: taskId });
     this.#logger.debug({ method: "getTask" }, "getTask OK");
-    return decodeGetSingle("getTask", raw, TaskSchema, this.#logger);
+    return this.#withTaskUrl(decodeGetSingle<Task>("getTask", raw, TaskSchema, this.#logger));
   }
 
   /**
@@ -477,11 +727,123 @@ export class KanboardHandler {
   /**
    * Search tasks in a project using Kanboard's advanced search syntax.
    * Example query: `"assignee:me status:open"`.
+   *
+   * Rows of Kanboard's extended task query: names and counters included,
+   * no url (built from KANBOARD_URL here), no tags.
    */
-  public async searchTasks(input: { project_id: number; query: string }): Promise<Task[]> {
-    const raw = await this.#apiClient.call("searchTasks", input);
+  public async searchTasks(input: { project_id: number; query: string }): Promise<TaskRow[]> {
+    const raw = await this.#apiClient.call("searchTasks", { project_id: input.project_id, query: input.query });
     this.#logger.debug({ method: "searchTasks" }, "searchTasks OK");
-    return decodeGetList("searchTasks", raw, TaskSchema, this.#logger);
+    return this.#decodeTaskRows(raw);
+  }
+
+  /**
+   * Returns the tag names of a task (`getTaskTags`: `{tag_id: name}`).
+   * @throws {KanboardApiError} when Kanboard returns false or a malformed answer.
+   */
+  public async getTaskTags(taskId: number): Promise<string[]> {
+    const raw = await this.#apiClient.call("getTaskTags", { task_id: taskId });
+    this.#logger.debug({ method: "getTaskTags" }, "getTaskTags OK");
+    return decodeTaskTags(taskId, raw, this.#logger);
+  }
+
+  /**
+   * Read several things in ONE JSON-RPC batch (one HTTP round trip). Each
+   * answer is decoded like its single-call method. Nothing is sent for an
+   * empty request.
+   *
+   * @throws {AuthError} when an item is refused with 401/403 (FORBIDDEN).
+   * @throws {KanboardApiError} when any item fails or is malformed: no partial result.
+   */
+  public async readBatch(request: ReadBatchRequest): Promise<ReadBatchResult> {
+    const result: ReadBatchResult = {
+      searches: [],
+      taskTags: new Map(),
+      projectUsers: new Map(),
+      comments: new Map(),
+      subtasks: new Map(),
+    };
+    const calls: BatchCall[] = [];
+    const decoders = new Map<number, { method: string; decode: (raw: unknown) => void }>();
+    const add = (method: string, params: object, decode: (raw: unknown) => void): void => {
+      const id = calls.length + 1;
+      calls.push({ method, params, id });
+      decoders.set(id, { method, decode });
+    };
+
+    const addSearches = (): void => {
+      (request.searches ?? []).forEach((search, index) => {
+        result.searches.push([]);
+        add("searchTasks", { project_id: search.project_id, query: search.query }, (raw) => {
+          result.searches[index] = this.#decodeTaskRows(raw);
+        });
+      });
+    };
+
+    if (request.searchesLast !== true) addSearches();
+    if (request.overdue !== undefined) {
+      const overdue = new Map<number, OverdueTaskRow[]>();
+      result.overdue = overdue;
+      for (const projectId of request.overdue) {
+        add("getOverdueTasksByProject", { project_id: projectId }, (raw) => {
+          overdue.set(
+            projectId,
+            decodeGetList<OverdueTaskRow>("getOverdueTasksByProject", raw, OverdueTaskRowSchema, this.#logger),
+          );
+        });
+      }
+    }
+    for (const taskId of request.taskTags ?? []) {
+      add("getTaskTags", { task_id: taskId }, (raw) => {
+        result.taskTags.set(taskId, decodeTaskTags(taskId, raw, this.#logger));
+      });
+    }
+    for (const projectId of request.projectUsers ?? []) {
+      add("getProjectUsers", { project_id: projectId }, (raw) => {
+        result.projectUsers.set(projectId, decodeProjectUsers(projectId, raw, this.#logger));
+      });
+    }
+    for (const taskId of request.comments ?? []) {
+      add("getAllComments", { task_id: taskId }, (raw) => {
+        result.comments.set(taskId, decodeGetList<TaskComment>("getAllComments", raw, TaskCommentSchema, this.#logger));
+      });
+    }
+    for (const taskId of request.subtasks ?? []) {
+      add("getAllSubtasks", { task_id: taskId }, (raw) => {
+        result.subtasks.set(taskId, decodeGetList<Subtask>("getAllSubtasks", raw, SubtaskSchema, this.#logger));
+      });
+    }
+    if (request.searchesLast === true) addSearches();
+    // Always last: these lookups say where each task is once everything else has been read.
+    if (request.tasks !== undefined) {
+      const tasks = new Map<number, Task>();
+      result.tasks = tasks;
+      for (const taskId of request.tasks) {
+        add("getTask", { task_id: taskId }, (raw) => {
+          tasks.set(taskId, this.#withTaskUrl(decodeGetSingle<Task>("getTask", raw, TaskSchema, this.#logger)));
+        });
+      }
+    }
+
+    if (calls.length === 0) return result;
+
+    const answers = await this.#apiClient.batch(calls);
+    this.#logger.debug({ method: "readBatch", count: calls.length }, "readBatch OK");
+
+    const answered = new Set<number>();
+    for (const answer of answers) {
+      const entry = decoders.get(answer.index);
+      if (entry === undefined) continue;
+      if (!answer.ok) throw batchItemError(entry.method, answer.error);
+      entry.decode(answer.result);
+      answered.add(answer.index);
+    }
+    for (const call of calls) {
+      if (!answered.has(call.id)) {
+        throw new KanboardApiError(call.method, `${call.method}: no answer in the batch response`);
+      }
+    }
+    return result;
   }
 
   // ─── Personal ─────────────────────────────────────────────────────────────
@@ -491,8 +853,12 @@ export class KanboardHandler {
    * In `app` mode returns the `jsonrpc` system user's dashboard.
    */
   public async getMyDashboard(): Promise<MyDashboard> {
-    const raw = await this.#apiClient.call<Record<string, unknown>>("getMyDashboard", undefined);
+    const answer = await this.#apiClient.call<unknown>("getMyDashboard", undefined);
     this.#logger.debug({ method: "getMyDashboard" }, "getMyDashboard OK");
+    if (answer === null || typeof answer !== "object" || Array.isArray(answer)) {
+      throw new KanboardApiError("getMyDashboard", "getMyDashboard: expected an object");
+    }
+    const raw = answer as Record<string, unknown>;
 
     const projects = decodeGetList<Project>("getMyDashboard.projects", raw["projects"] ?? [], ProjectSchema, this.#logger);
     const tasks = decodeGetList<Task>("getMyDashboard.tasks", raw["tasks"] ?? [], TaskSchema, this.#logger);
@@ -503,29 +869,35 @@ export class KanboardHandler {
 
   /**
    * Returns tasks that are overdue for the current user.
+   *
+   * Kanboard's overdue rows carry only id, title, date_due, project_id,
+   * owner_id and creator_id (no is_active, column or other dates): the tools
+   * read the full rows by id.
    */
-  public async getMyOverdueTasks(): Promise<Task[]> {
+  public async getMyOverdueTasks(): Promise<OverdueTaskRow[]> {
     const raw = await this.#apiClient.call("getMyOverdueTasks", undefined);
     this.#logger.debug({ method: "getMyOverdueTasks" }, "getMyOverdueTasks OK");
-    return decodeGetList("getMyOverdueTasks", raw, TaskSchema, this.#logger);
+    return decodeGetList("getMyOverdueTasks", raw, OverdueTaskRowSchema, this.#logger);
   }
 
   /**
-   * Returns all overdue tasks for a specific project.
+   * Returns all overdue tasks for a specific project (overdue rows, see
+   * {@link getMyOverdueTasks}).
    */
-  public async getOverdueTasksByProject(projectId: number): Promise<Task[]> {
+  public async getOverdueTasksByProject(projectId: number): Promise<OverdueTaskRow[]> {
     const raw = await this.#apiClient.call("getOverdueTasksByProject", { project_id: projectId });
     this.#logger.debug({ method: "getOverdueTasksByProject" }, "getOverdueTasksByProject OK");
-    return decodeGetList("getOverdueTasksByProject", raw, TaskSchema, this.#logger);
+    return decodeGetList("getOverdueTasksByProject", raw, OverdueTaskRowSchema, this.#logger);
   }
 
   /**
-   * Returns all overdue tasks across all projects (admin-level).
+   * Returns all overdue tasks across all projects (admin-level; overdue rows,
+   * see {@link getMyOverdueTasks}).
    */
-  public async getOverdueTasks(): Promise<Task[]> {
+  public async getOverdueTasks(): Promise<OverdueTaskRow[]> {
     const raw = await this.#apiClient.call("getOverdueTasks", undefined);
     this.#logger.debug({ method: "getOverdueTasks" }, "getOverdueTasks OK");
-    return decodeGetList("getOverdueTasks", raw, TaskSchema, this.#logger);
+    return decodeGetList("getOverdueTasks", raw, OverdueTaskRowSchema, this.#logger);
   }
 
   // ─── Batch task creation ──────────────────────────────────────────────────
@@ -705,6 +1077,21 @@ export class KanboardHandler {
     return id;
   }
 
+  /**
+   * Returns the comments of a task, oldest first (Kanboard's order).
+   *
+   * Kanboard filters them by the caller's application role: an app-user sees
+   * only comments with visibility `app-user`, an app-manager all but
+   * `app-admin`. Author e-mail and avatar path are dropped (S21).
+   *
+   * @throws {KanboardApiError} when Kanboard returns false or a non-list.
+   */
+  public async getAllComments(taskId: number): Promise<TaskComment[]> {
+    const raw = await this.#apiClient.call("getAllComments", { task_id: taskId });
+    this.#logger.debug({ method: "getAllComments" }, "getAllComments OK");
+    return decodeGetList("getAllComments", raw, TaskCommentSchema, this.#logger);
+  }
+
   // ─── Subtasks ─────────────────────────────────────────────────────────────
 
   /**
@@ -873,44 +1260,7 @@ export class KanboardHandler {
   public async getProjectUsers(projectId: number): Promise<ProjectMember[]> {
     const raw = await this.#apiClient.call("getProjectUsers", { project_id: projectId });
     this.#logger.debug({ method: "getProjectUsers", projectId }, "getProjectUsers OK");
-
-    if (raw === false || raw === null || raw === undefined) {
-      throw new KanboardApiError(
-        "getProjectUsers",
-        `getProjectUsers failed for project ${String(projectId)}`,
-      );
-    }
-
-    if (typeof raw !== "object" || Array.isArray(raw)) {
-      throw new KanboardApiError(
-        "getProjectUsers",
-        `getProjectUsers: expected dict, got ${Array.isArray(raw) ? "array" : typeof raw}`,
-      );
-    }
-
-    const dict = raw as Record<string, unknown>;
-    const members: ProjectMember[] = [];
-    for (const [key, value] of Object.entries(dict)) {
-      const userId = Number(key);
-      if (!Number.isFinite(userId) || userId <= 0) {
-        this.#logger.warn(
-          { method: "getProjectUsers", projectId, key },
-          "getProjectUsers: dropping malformed user_id key",
-        );
-        continue;
-      }
-      if (typeof value !== "string") {
-        this.#logger.warn(
-          { method: "getProjectUsers", projectId, key, valueType: typeof value },
-          "getProjectUsers: dropping non-string username",
-        );
-        continue;
-      }
-      members.push({ user_id: userId, username: value });
-    }
-
-    members.sort((a, b) => a.user_id - b.user_id);
-    return members;
+    return decodeProjectUsers(projectId, raw, this.#logger);
   }
 
   /**
