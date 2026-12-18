@@ -101,6 +101,41 @@ describe("logger — redactionPaths export", () => {
   it("includes headers.authorization path", () => {
     expect(redactionPaths).toContain("headers.authorization");
   });
+
+  it.each(["authorization", "Authorization", "*.headers.authorization", "*.headers.Authorization"])(
+    "includes the HTTP transport path %s",
+    (path) => {
+      expect(redactionPaths).toContain(path);
+    },
+  );
+});
+
+describe("logger — Authorization header redaction (HTTP transport)", () => {
+  const BASIC = `Basic ${Buffer.from(`alice:${TEST_TOKEN}`).toString("base64")}`;
+
+  it.each([
+    ["top-level authorization", { authorization: BASIC }],
+    ["top-level Authorization", { Authorization: BASIC }],
+    ["req.headers.authorization", { req: { headers: { authorization: BASIC } } }],
+    ["headers.authorization", { headers: { authorization: BASIC } }],
+    ["<any>.headers.authorization", { request: { headers: { authorization: BASIC } } }],
+    ["<any>.headers.Authorization", { upstream: { headers: { Authorization: BASIC } } }],
+  ])("redacts %s with the runtime logger", (_name, obj) => {
+    const chunks: Buffer[] = [];
+    const stream = new PassThrough();
+    stream.on("data", (chunk: Buffer) => chunks.push(chunk));
+    const logger = pino(
+      { level: "info", redact: { paths: redactionPaths, censor: "[REDACTED]" } },
+      stream as unknown as Writable,
+    );
+
+    logger.info(obj, "object with an Authorization header");
+
+    const line = chunks.join("");
+    expect(line).toContain("[REDACTED]");
+    expect(line).not.toContain(BASIC);
+    expect(line).not.toContain(Buffer.from(`alice:${TEST_TOKEN}`).toString("base64"));
+  });
 });
 
 describe("logger — credential redaction (token literal must not appear in output)", () => {

@@ -71,6 +71,65 @@ describe("epochSeconds", () => {
     const result = epochSeconds.parse(1);
     expect(result).toBe(new Date(1000).toISOString());
   });
+
+  // Pinned before the range check below was added: these inputs keep their behaviour.
+  it.each([
+    [-1, null],
+    ["-1", null],
+    [-0.5, null],
+    ["-1746000000", null],
+    [-8_640_000_000_001, null],
+    ["-99999999999999", null],
+    [Number.NEGATIVE_INFINITY, null],
+    ["-Infinity", null],
+  ])("returns null for the negative %j", (input, expected) => {
+    expect(epochSeconds.parse(input)).toBe(expected);
+  });
+
+  it.each([
+    [1.5, "1970-01-01T00:00:01.500Z"],
+    ["1.5", "1970-01-01T00:00:01.500Z"],
+    [0.5, "1970-01-01T00:00:00.500Z"],
+    ["0.001", "1970-01-01T00:00:00.001Z"],
+    [1746000000.25, "2025-04-30T08:00:00.250Z"],
+    ["1e3", "1970-01-01T00:16:40.000Z"],
+    [" 1746000000 ", "2025-04-30T08:00:00.000Z"],
+  ])("keeps the fraction of %j", (input, expected) => {
+    expect(epochSeconds.parse(input)).toBe(expected);
+  });
+
+  it.each([Number.POSITIVE_INFINITY, "Infinity", "NaN", "12abc", "0x"])(
+    "returns null for %s, which is no finite number",
+    (input) => {
+      expect(epochSeconds.parse(input)).toBeNull();
+    },
+  );
+
+  it("refuses the number NaN, as the schema always did", () => {
+    expect(epochSeconds.safeParse(Number.NaN).success).toBe(false);
+  });
+
+  // Advisory A1 of the re-verification of T14: a Date holds at most 8,640,000,000,000 seconds
+  // either side of 1970; `toISOString` throws a RangeError beyond that.
+  it("converts the last second a Date can hold", () => {
+    expect(epochSeconds.parse(8_640_000_000_000)).toBe("+275760-09-13T00:00:00.000Z");
+    expect(epochSeconds.parse("8640000000000")).toBe("+275760-09-13T00:00:00.000Z");
+  });
+
+  it.each([
+    8_640_000_000_001,
+    "8640000000001",
+    8_640_000_000_000.5,
+    "8640000000000.001",
+    99_999_999_999_999,
+    "99999999999999999999999999",
+    Number.MAX_SAFE_INTEGER,
+    Number.MAX_VALUE,
+    "1e300",
+  ])("returns null for %j, beyond what a Date can hold, and does not throw", (input) => {
+    expect(() => epochSeconds.safeParse(input)).not.toThrow();
+    expect(epochSeconds.safeParse(input)).toEqual({ success: true, data: null });
+  });
 });
 
 // ---------------------------------------------------------------------------

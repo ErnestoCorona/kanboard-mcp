@@ -280,6 +280,36 @@ describe("createHandler — synchronous return contract", () => {
 // createHandler — app mode: apiClient uses literal "jsonrpc" username
 // ---------------------------------------------------------------------------
 
+describe("createHandler — eagerGetMe option", () => {
+  it("eagerGetMe: false → building the bundle makes no Kanboard call", () => {
+    const callSpy = vi.spyOn(ApiClient.prototype, "call");
+    try {
+      createHandler(BASE_PERSONAL_CONFIG, {
+        logger: createLogger({ level: "silent" }),
+        eagerGetMe: false,
+      });
+
+      expect(callSpy).not.toHaveBeenCalled();
+    } finally {
+      callSpy.mockRestore();
+    }
+  });
+
+  it("default → getMe still fires at construction (stdio contract unchanged)", () => {
+    const callSpy = vi
+      .spyOn(ApiClient.prototype, "call")
+      .mockRejectedValue(new Error("no live Kanboard in unit tests"));
+    try {
+      createHandler(BASE_PERSONAL_CONFIG, { logger: createLogger({ level: "silent" }) });
+
+      expect(callSpy).toHaveBeenCalledOnce();
+      expect(callSpy).toHaveBeenCalledWith("getMe", undefined);
+    } finally {
+      callSpy.mockRestore();
+    }
+  });
+});
+
 describe("createHandler — app mode username wiring", () => {
   it("app mode: ApiClient is constructed (no ConfigError for missing username)", () => {
     // In app mode the ApiClient forces username = "jsonrpc" internally.
@@ -300,5 +330,73 @@ describe("createHandler — app mode username wiring", () => {
       const bundle = createHandler(configWithUsername);
       suppressGetMe(bundle.handler);
     }).not.toThrow();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// createHandler — signal and followRedirects (set by the HTTP transport only)
+// ---------------------------------------------------------------------------
+
+describe("createHandler — signal and followRedirects options", () => {
+  const versionAnswer = (): Response =>
+    new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: "1.2.3" }), {
+      headers: { "Content-Type": "application/json" },
+    });
+
+  it("signal → an aborted signal cancels the calls of the bundle before anything is sent", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(() => Promise.resolve(versionAnswer()));
+    try {
+      const controller = new AbortController();
+      const bundle = createHandler(BASE_PERSONAL_CONFIG, {
+        logger: createLogger({ level: "silent" }),
+        eagerGetMe: false,
+        signal: controller.signal,
+      });
+
+      const before = await bundle.apiClient.call("getVersion");
+      controller.abort();
+
+      await expect(bundle.apiClient.call("getVersion")).rejects.toThrow(
+        "Request cancelled: its caller is gone or the server is shutting down.",
+      );
+      expect(before).toBe("1.2.3");
+      expect(fetchSpy).toHaveBeenCalledOnce();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("followRedirects: false → the Kanboard endpoint is fetched with redirect: manual", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(() => Promise.resolve(versionAnswer()));
+    try {
+      const bundle = createHandler(BASE_PERSONAL_CONFIG, {
+        logger: createLogger({ level: "silent" }),
+        eagerGetMe: false,
+        followRedirects: false,
+      });
+
+      await bundle.apiClient.call("getVersion");
+
+      expect(fetchSpy.mock.calls[0]?.[1]).toMatchObject({ redirect: "manual" });
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("default → no redirect option reaches fetch (stdio contract unchanged)", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(() => Promise.resolve(versionAnswer()));
+    try {
+      const bundle = createHandler(BASE_PERSONAL_CONFIG, {
+        logger: createLogger({ level: "silent" }),
+        eagerGetMe: false,
+      });
+
+      await bundle.apiClient.call("getVersion");
+
+      expect(fetchSpy).toHaveBeenCalledOnce();
+      expect(fetchSpy.mock.calls[0]?.[1]).not.toHaveProperty("redirect");
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 });

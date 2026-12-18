@@ -155,6 +155,24 @@ describe("Auth header — app mode", () => {
   });
 });
 
+describe("baseUrl — the configured KANBOARD_URL (spec S20)", () => {
+  it("is config.url without trailing slashes, read-only", () => {
+    const logger = createLogger({ level: "silent" });
+    const plain = new ApiClient({ config: { url: "https://pm.example.com", apiToken: TOKEN, mode: "app" }, logger });
+    const slashed = new ApiClient({
+      config: { url: "https://pm.example.com/kanboard//", apiToken: TOKEN, mode: "app" },
+      logger,
+    });
+
+    expect(plain.baseUrl).toBe("https://pm.example.com");
+    expect(slashed.baseUrl).toBe("https://pm.example.com/kanboard");
+    expect(() => {
+      (slashed as unknown as { baseUrl: string }).baseUrl = "https://evil.example.com";
+    }).toThrow(TypeError);
+    expect(slashed.baseUrl).toBe("https://pm.example.com/kanboard");
+  });
+});
+
 describe("Auth mode validation", () => {
   it("throws ConfigError when personal mode has no username", () => {
     expect(() => {
@@ -296,6 +314,17 @@ describe("Single call — HTTP 401/403 → AuthError, no retry", () => {
       .reply(403, "Forbidden");
 
     await expect(makeClient().call("getVersion")).rejects.toBeInstanceOf(AuthError);
+  });
+
+  it.each([401, 403])("HTTP %i → AuthError carries the status as code", async (status) => {
+    pool
+      .intercept({ path: "/jsonrpc.php", method: "POST" })
+      .reply(status, "denied");
+
+    await expect(makeClient().call("getVersion")).rejects.toMatchObject({
+      name: "AuthError",
+      code: status,
+    });
   });
 
   it("HTTP 401 is NOT retried even for idempotent method", async () => {
@@ -824,5 +853,293 @@ describe("Body shape", () => {
       expect(item["jsonrpc"]).toBe("2.0");
       expect(typeof item["method"]).toBe("string");
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 15. Redirects of the endpoint (followRedirects)
+// ---------------------------------------------------------------------------
+
+/** The `init` of every fetch a client made, through an injected fetch that answers `respond()`. */
+function recordingFetch(inits: RequestInit[], respond: () => Response): typeof fetch {
+  return ((_url: unknown, init?: RequestInit) => {
+    inits.push(init ?? {});
+    return Promise.resolve(respond());
+  });
+}
+
+const okResponse = (id: number): Response =>
+  new Response(JSON.stringify(rpcOk(id, "1.2.3")), { headers: { "Content-Type": "application/json" } });
+
+describe("Redirects of the endpoint", () => {
+  it("default → a 307 is followed, with the credentials and the body (unchanged behaviour)", async () => {
+    let capturedAuth = "";
+    let capturedBody = "";
+    pool
+      .intercept({ path: "/jsonrpc.php", method: "POST" })
+      .reply(307, "", { headers: { Location: `${BASE_URL}/moved/jsonrpc.php` } });
+    pool
+      .intercept({ path: "/moved/jsonrpc.php", method: "POST" })
+      .reply(200, (opts) => {
+        const h = opts.headers as Record<string, string>;
+        capturedAuth = h["Authorization"] ?? h["authorization"] ?? "";
+        capturedBody = opts.body as string;
+        return JSON.stringify(rpcOk(1, "1.2.3"));
+      }, { headers: { "Content-Type": "application/json" } });
+
+    const result = await makeClient().call<string>("getVersion");
+
+    expect(result).toBe("1.2.3");
+    expect(capturedAuth).toBe(basicAuth(USERNAME, TOKEN));
+    expect(JSON.parse(capturedBody)).toMatchObject({ method: "getVersion" });
+  });
+
+  it("default → the fetch carries no redirect option", async () => {
+    const inits: RequestInit[] = [];
+    const client = new ApiClient({
+      config: makeConfig(),
+      logger: createLogger({ level: "silent" }),
+      fetchImpl: recordingFetch(inits, () => okResponse(1)),
+    });
+
+    await client.call("getVersion");
+
+    expect(inits).toHaveLength(1);
+    expect(inits[0]).not.toHaveProperty("redirect");
+  });
+
+  it.each([301, 302, 303, 307, 308])(
+    "followRedirects: false → HTTP %i is an upstream error that names KANBOARD_URL; the target is never requested",
+    async (status) => {
+      let followed = 0;
+      pool
+        .intercept({ path: "/jsonrpc.php", method: "POST" })
+        .reply(status, "", { headers: { Location: `${BASE_URL}/moved/jsonrpc.php` } });
+      pool
+        .intercept({ path: "/moved/jsonrpc.php", method: () => true })
+        .reply(200, () => {
+          followed++;
+          return JSON.stringify(rpcOk(1, "1.2.3"));
+        }, { headers: { "Content-Type": "application/json" } });
+      const warnings: Record<string, unknown>[] = [];
+      const logger = createLogger({ level: "silent" });
+      vi.spyOn(logger, "warn").mockImplementation((...args: unknown[]) => {
+        warnings.push(args[0] as Record<string, unknown>);
+      });
+      const client = new ApiClient({ config: makeConfig(), logger, followRedirects: false });
+
+      // getVersion is idempotent: a redirect must not be retried either.
+      const err = await client.call("getVersion").catch((e: unknown) => e);
+
+      expect(err).toBeInstanceOf(KanboardApiError);
+      expect(err).not.toBeInstanceOf(AuthError);
+      expect(err).not.toBeInstanceOf(TimeoutError);
+      const apiErr = err as KanboardApiError;
+      expect(apiErr.code).toBe(status);
+      expect(apiErr.message).toBe(
+        `Kanboard answered with a redirect (HTTP ${String(status)}), which is not followed. ` +
+          "KANBOARD_URL must be the final URL of the Kanboard instance.",
+      );
+      expect(apiErr.toMcpToolResult().content[0]?.text).toMatch(/^UPSTREAM_ERROR \[getVersion\]: /);
+      expect(followed).toBe(0);
+      // The target is for the operator's log only.
+      expect(warnings).toEqual([
+        { method: "getVersion", status, location: `${BASE_URL}/moved/jsonrpc.php` },
+      ]);
+    },
+  );
+
+  it("followRedirects: false → the fetch is made with redirect: manual", async () => {
+    const inits: RequestInit[] = [];
+    const client = new ApiClient({
+      config: makeConfig(),
+      logger: createLogger({ level: "silent" }),
+      fetchImpl: recordingFetch(inits, () => okResponse(1)),
+      followRedirects: false,
+    });
+
+    await client.call("getVersion");
+
+    expect(inits[0]).toMatchObject({ redirect: "manual" });
+  });
+
+  it("followRedirects: false → a batch that is redirected fails the same way, without a retry", async () => {
+    const inits: RequestInit[] = [];
+    const client = new ApiClient({
+      config: makeConfig(),
+      logger: createLogger({ level: "silent" }),
+      fetchImpl: recordingFetch(
+        inits,
+        () => new Response(null, { status: 302, headers: { Location: "https://elsewhere.test/" } }),
+      ),
+      followRedirects: false,
+    });
+
+    const err = await client
+      .batch([{ method: "getTask", params: { task_id: 1 }, id: 0 }])
+      .catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(KanboardApiError);
+    expect((err as KanboardApiError).code).toBe(302);
+    expect((err as KanboardApiError).message).not.toContain("elsewhere");
+    expect(inits).toHaveLength(1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 16. Cancellation (signal)
+// ---------------------------------------------------------------------------
+
+/** An injected fetch that records every call and never answers: it rejects when its signal aborts. */
+function pendingFetch(inits: RequestInit[]): typeof fetch {
+  return ((_url: unknown, init?: RequestInit) => {
+    inits.push(init ?? {});
+    return new Promise<Response>((_resolve, reject) => {
+      const signal = init?.signal;
+      signal?.addEventListener(
+        "abort",
+        () => {
+          reject(signal.reason as Error);
+        },
+        { once: true },
+      );
+    });
+  });
+}
+
+describe("Cancellation (signal)", () => {
+  const CANCELLED = "Request cancelled: its caller is gone or the server is shutting down.";
+
+  it("a signal that is already aborted → the call fails at once and nothing is sent", async () => {
+    const inits: RequestInit[] = [];
+    const controller = new AbortController();
+    controller.abort();
+    const client = new ApiClient({
+      config: makeConfig(),
+      logger: createLogger({ level: "silent" }),
+      fetchImpl: pendingFetch(inits),
+      signal: controller.signal,
+    });
+
+    const err = await client.call("getVersion").catch((e: unknown) => e);
+    const batchErr = await client
+      .batch([{ method: "getTask", params: { task_id: 1 }, id: 0 }])
+      .catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(KanboardApiError);
+    expect(err).not.toBeInstanceOf(TimeoutError);
+    expect((err as KanboardApiError).message).toBe(CANCELLED);
+    expect(batchErr).toBeInstanceOf(KanboardApiError);
+    expect((batchErr as KanboardApiError).message).toBe(CANCELLED);
+    expect(inits).toHaveLength(0);
+  });
+
+  it("aborted while a call is pending → the call fails, and an idempotent call is not retried", async () => {
+    vi.useFakeTimers();
+    const inits: RequestInit[] = [];
+    const controller = new AbortController();
+    const client = new ApiClient({
+      config: makeConfig(),
+      logger: createLogger({ level: "silent" }),
+      fetchImpl: pendingFetch(inits),
+      signal: controller.signal,
+    });
+
+    const pending = client.call("getVersion").catch((e: unknown) => e);
+    await vi.advanceTimersByTimeAsync(10);
+    controller.abort();
+    const err = await pending;
+    // Both retry pauses (300 ms, 900 ms) pass without another attempt.
+    await vi.advanceTimersByTimeAsync(2_000);
+
+    expect(err).toBeInstanceOf(KanboardApiError);
+    expect(err).not.toBeInstanceOf(TimeoutError);
+    expect((err as KanboardApiError).message).toBe(CANCELLED);
+    expect(inits).toHaveLength(1);
+  });
+
+  it("aborted while a batch is pending → the batch fails and is not retried", async () => {
+    vi.useFakeTimers();
+    const inits: RequestInit[] = [];
+    const controller = new AbortController();
+    const client = new ApiClient({
+      config: makeConfig(),
+      logger: createLogger({ level: "silent" }),
+      fetchImpl: pendingFetch(inits),
+      signal: controller.signal,
+    });
+
+    const pending = client
+      .batch([{ method: "getTask", params: { task_id: 1 }, id: 0 }])
+      .catch((e: unknown) => e);
+    await vi.advanceTimersByTimeAsync(10);
+    controller.abort();
+    const err = await pending;
+    await vi.advanceTimersByTimeAsync(2_000);
+
+    expect((err as KanboardApiError).message).toBe(CANCELLED);
+    expect(inits).toHaveLength(1);
+  });
+
+  it("aborted during the pause before a retry → the pause ends at once and no retry is sent", async () => {
+    vi.useFakeTimers();
+    const inits: RequestInit[] = [];
+    const controller = new AbortController();
+    const failing = ((_url: unknown, init?: RequestInit) => {
+      inits.push(init ?? {});
+      return Promise.reject(new TypeError("fetch failed"));
+    }) as typeof fetch;
+    const client = new ApiClient({
+      config: makeConfig(),
+      logger: createLogger({ level: "silent" }),
+      fetchImpl: failing,
+      signal: controller.signal,
+    });
+
+    const pending = client.call("getVersion").catch((e: unknown) => e);
+    // The first attempt has failed; the client is waiting 300 ms before the next one.
+    await vi.advanceTimersByTimeAsync(100);
+    controller.abort();
+    // No timer is advanced here: the result must not wait for the rest of the pause.
+    const err = await pending;
+    await vi.advanceTimersByTimeAsync(2_000);
+
+    expect((err as KanboardApiError).message).toBe(CANCELLED);
+    expect(inits).toHaveLength(1);
+  });
+
+  it("with a signal that is never aborted, the timeout still ends the call", async () => {
+    const inits: RequestInit[] = [];
+    const client = new ApiClient({
+      config: makeConfig({ timeoutMs: 20 }),
+      logger: createLogger({ level: "silent" }),
+      fetchImpl: pendingFetch(inits),
+      signal: new AbortController().signal,
+    });
+
+    await expect(client.call("getVersion")).rejects.toBeInstanceOf(TimeoutError);
+    expect(inits).toHaveLength(1);
+  });
+
+  it("with a signal that is never aborted, calls and retries work as without one", async () => {
+    vi.useFakeTimers();
+    let callCount = 0;
+    pool
+      .intercept({ path: "/jsonrpc.php", method: "POST" })
+      .reply(503, () => { callCount++; return "Service Unavailable"; });
+    pool
+      .intercept({ path: "/jsonrpc.php", method: "POST" })
+      .reply(200, () => { callCount++; return JSON.stringify(rpcOk(2, "1.2.3")); }, { headers: { "Content-Type": "application/json" } });
+    const client = new ApiClient({
+      config: makeConfig(),
+      logger: createLogger({ level: "silent" }),
+      signal: new AbortController().signal,
+    });
+
+    const promise = client.call("getVersion");
+    await vi.advanceTimersByTimeAsync(300);
+
+    expect(await promise).toBe("1.2.3");
+    expect(callCount).toBe(2);
   });
 });

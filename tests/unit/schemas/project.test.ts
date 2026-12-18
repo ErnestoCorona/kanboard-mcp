@@ -33,14 +33,17 @@ describe("ProjectSchema — happy path", () => {
     expect(result.is_active).toBe(true);
     expect(result.is_public).toBe(false);
     expect(result.is_private).toBe(false);
-    expect(result.token).toBe("abc123token");
+    // S21: the public-access token is parsed tolerantly but never part of the output
+    expect(result).not.toHaveProperty("token");
+    expect(JSON.stringify(result)).not.toContain("abc123token");
     expect(result.owner_id).toBe(7);
     expect(result.default_swimlane).toBe("Default swimlane");
     expect(result.show_default_swimlane).toBe(true);
     expect(typeof result.start_date).toBe("string");
     expect(result.start_date).toContain("T"); // ISO 8601
     expect(result.end_date).toBeNull(); // "0" → null
-    expect(result.url).toBe("https://kanboard.example.com/project/1");
+    // A plain string (older Kanboard) becomes the board URL; the handler fills in the rest.
+    expect(result.url).toEqual({ board: "https://kanboard.example.com/project/1", list: "" });
   });
 
   it("normalizes epoch start_date to ISO 8601", () => {
@@ -170,6 +173,28 @@ describe("ProjectSchema — null field handling (v0.1.0 regression)", () => {
       url: { board: boardUrl, list: listUrl },
     });
     expect(result.url).toEqual({ board: boardUrl, list: listUrl });
+  });
+
+  it("url: only board and list are kept — public_board / feed URLs carry the token (S21)", () => {
+    const result = ProjectSchema.parse({
+      ...fullProjectFixture,
+      is_public: "1",
+      url: {
+        board: "b",
+        list: "l",
+        public_board: "http://kanboard.example.com/?controller=BoardViewController&action=readonly&token=abc123token",
+        rss_feed: "http://kanboard.example.com/?controller=FeedController&action=project&token=abc123token",
+        ical_feed: "http://kanboard.example.com/?controller=ICalendarController&action=project&token=abc123token",
+      },
+    });
+    expect(result.url).toEqual({ board: "b", list: "l" });
+    expect(JSON.stringify(result)).not.toContain("abc123token");
+  });
+
+  it("url missing or null → empty board and list", () => {
+    const { url: _omitted, ...withoutUrl } = fullProjectFixture;
+    expect(ProjectSchema.parse(withoutUrl).url).toEqual({ board: "", list: "" });
+    expect(ProjectSchema.parse({ ...fullProjectFixture, url: null }).url).toEqual({ board: "", list: "" });
   });
 });
 

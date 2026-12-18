@@ -17,6 +17,7 @@ import {
   NotFoundError,
   ValidationError,
   AuthError,
+  toToolErrorResult,
 } from "../../../src/shared/errors.js";
 import { BATCH_TASK_CAP } from "../../../src/shared/constants.js";
 import { createLogger } from "../../../src/shared/logger.js";
@@ -148,11 +149,28 @@ function buildHandler(callResponses: unknown[] = [RAW_USER]): {
     return Promise.resolve(response);
   });
 
-  const apiClient = { call: callMock, batch: batchMock } as unknown as ApiClient;
+  const apiClient = { call: callMock, batch: batchMock, baseUrl: KANBOARD_URL } as unknown as ApiClient;
   const logger = createLogger({ level: "silent" });
   const handler = new KanboardHandler({ apiClient, logger });
 
   return { handler, callMock, batchMock };
+}
+
+/** `baseUrl` of the fake ApiClient (the configured KANBOARD_URL). */
+const KANBOARD_URL = "https://kb.example.com";
+
+/** Text of the tool result a thrown error becomes. */
+function codeOf(err: unknown): string {
+  return toToolErrorResult(err).content[0]?.text ?? "";
+}
+
+async function rejection(promise: Promise<unknown>): Promise<unknown> {
+  try {
+    await promise;
+  } catch (err) {
+    return err;
+  }
+  throw new Error("expected a rejection");
 }
 
 // ---------------------------------------------------------------------------
@@ -197,6 +215,25 @@ describe("getMe lifecycle", () => {
     expect(id).toBe(1);
   });
 
+  it("with eagerGetMe: false makes no call in the constructor and calls getMe once, on first use", async () => {
+    const callMock = vi.fn<ApiClient["call"]>().mockResolvedValue(RAW_USER);
+    const apiClient = { call: callMock, batch: vi.fn() } as unknown as ApiClient;
+
+    const handler = new KanboardHandler({
+      apiClient,
+      logger: createLogger({ level: "silent" }),
+      eagerGetMe: false,
+    });
+
+    expect(callMock).not.toHaveBeenCalled();
+    const first = handler.getMe();
+    const second = handler.getMe();
+    expect(first).toBe(second);
+    expect(await first).toMatchObject(PARSED_USER);
+    expect(callMock).toHaveBeenCalledOnce();
+    expect(callMock).toHaveBeenCalledWith("getMe", undefined);
+  });
+
   // Regression — Glama Docker introspection crash. When the server is run for
   // introspection only (`initialize` + `tools/list`, never a tool call) against
   // unreachable placeholder credentials, NOTHING ever awaits getMe(). That
@@ -234,19 +271,22 @@ describe("decoder: decodeGetSingle (via getProjectById)", () => {
     await expect(handler.getProjectById(999)).rejects.toBeInstanceOf(NotFoundError);
   });
 
-  it("string raw (non-null, non-object) → NotFoundError via decodeGetSingle passthrough", async () => {
-    // A string is not null/undefined, so decodeGetSingle attempts Zod parse.
-    // ProjectSchema.safeParse("string") fails → ValidationError.
-    // But "this is not an object" treated as a string: Zod coerces differently.
-    // Use a string to exercise the non-null path where Zod fails.
+  it("string raw (non-null, non-object) → KanboardApiError (UPSTREAM_ERROR), not ValidationError", async () => {
+    // A string is not null/undefined, so decodeGetSingle attempts the Zod parse,
+    // which fails: Kanboard's answer is wrong, not the caller's input (T5).
     const { handler: h2 } = buildHandler([RAW_USER, "this is not an object"]);
-    await expect(h2.getProjectById(1)).rejects.toBeInstanceOf(ValidationError);
+    const err = await rejection(h2.getProjectById(1));
+    expect(err).toBeInstanceOf(KanboardApiError);
+    expect(err).not.toBeInstanceOf(ValidationError);
+    expect(codeOf(err)).toMatch(/^UPSTREAM_ERROR \[getProjectById\]: getProjectById: response schema mismatch/);
   });
 
-  it("Zod parse fail on malformed object → ValidationError", async () => {
+  it("Zod parse fail on malformed object → UPSTREAM_ERROR", async () => {
     // { malformed: true } is missing required fields — Zod will fail
     const { handler: h3 } = buildHandler([RAW_USER, { malformed: true }]);
-    await expect(h3.getProjectById(1)).rejects.toBeInstanceOf(ValidationError);
+    const err = await rejection(h3.getProjectById(1));
+    expect(err).not.toBeInstanceOf(ValidationError);
+    expect(codeOf(err)).toMatch(/^UPSTREAM_ERROR \[getProjectById\]: /);
   });
 
   it("happy path → typed Project", async () => {
@@ -944,9 +984,11 @@ describe("getColumn", () => {
     await expect(handler.getColumn(999)).rejects.toBeInstanceOf(NotFoundError);
   });
 
-  it("malformed object → ValidationError", async () => {
+  it("malformed object → UPSTREAM_ERROR (Kanboard's answer, not the caller's input)", async () => {
     const { handler } = buildHandler([RAW_USER, { malformed: true }]);
-    await expect(handler.getColumn(3)).rejects.toBeInstanceOf(ValidationError);
+    const err = await rejection(handler.getColumn(3));
+    expect(err).not.toBeInstanceOf(ValidationError);
+    expect(codeOf(err)).toMatch(/^UPSTREAM_ERROR \[getColumn\]: /);
   });
 });
 
@@ -1041,5 +1083,285 @@ describe("changeColumnPosition", () => {
     await expect(
       handler.changeColumnPosition({ project_id: 12, column_id: 3, position: 1 }),
     ).rejects.toBeInstanceOf(KanboardApiError);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// v0.4.0 read results (S17, S18, S20, S21, S23) and upstream error codes (T5)
+// ---------------------------------------------------------------------------
+
+/** A searchTasks row as TaskFinderModel::getExtendedQuery() returns it (v1.2.59). */
+const RAW_SEARCH_ROW = {
+  ...RAW_TASK,
+  url: undefined,
+  nb_comments: "4",
+  nb_files: "0",
+  nb_subtasks: "2",
+  nb_completed_subtasks: "1",
+  nb_links: "0",
+  nb_external_links: "0",
+  is_milestone: null,
+  time_estimated: "3.5",
+  time_spent: "1",
+  owner_id: "2",
+  assignee_username: "alice",
+  assignee_name: "",
+  assignee_email: "alice@example.com",
+  assignee_avatar_path: "avatars/2.png",
+  category_name: null,
+  category_description: null,
+  category_color_id: null,
+  column_name: "In Progress",
+  column_position: "2",
+  swimlane_name: "Default swimlane",
+  project_name: "Test Project",
+};
+
+describe("getMe — malformed answer", () => {
+  it("a getMe answer that fails the schema → UPSTREAM_ERROR, not AUTH_FAILED", async () => {
+    const { handler } = buildHandler([{ id: "1" }]);
+    const err = await rejection(handler.getMe());
+    expect(err).toBeInstanceOf(AuthError);
+    expect(codeOf(err)).toMatch(/^UPSTREAM_ERROR \[getMe\]: /);
+  });
+});
+
+describe("getMyDashboard — malformed answer", () => {
+  it("a non-object answer → KanboardApiError (UPSTREAM_ERROR)", async () => {
+    const { handler } = buildHandler([RAW_USER, null]);
+    expect(codeOf(await rejection(handler.getMyDashboard()))).toMatch(/^UPSTREAM_ERROR \[getMyDashboard\]: /);
+  });
+});
+
+describe("absolute url (S20)", () => {
+  it("getTask keeps Kanboard's absolute url", async () => {
+    const { handler } = buildHandler([RAW_USER, RAW_TASK]);
+    expect((await handler.getTask(42)).url).toBe("https://example.com/task/42");
+  });
+
+  it("getTask / getAllTasks rebuild a relative or missing url from KANBOARD_URL", async () => {
+    const { handler } = buildHandler([
+      RAW_USER,
+      { ...RAW_TASK, url: "/?controller=TaskViewController&action=show&task_id=42" },
+      [{ ...RAW_TASK, url: "" }],
+    ]);
+    const expected = `${KANBOARD_URL}/?controller=TaskViewController&action=show&task_id=42&project_id=12`;
+    expect((await handler.getTask(42)).url).toBe(expected);
+    expect((await handler.getAllTasks({ project_id: 12 }))[0]?.url).toBe(expected);
+  });
+
+  it("project URLs: absolute kept, relative rebuilt, only board and list", async () => {
+    const { handler } = buildHandler([
+      RAW_USER,
+      [
+        {
+          ...RAW_PROJECT,
+          url: {
+            board: "https://pub.example.com/?controller=BoardViewController&action=show&project_id=12",
+            list: "?controller=TaskListController&action=show&project_id=12",
+            public_board: "https://pub.example.com/?controller=BoardViewController&action=readonly&token=abc",
+          },
+        },
+      ],
+    ]);
+    const [project] = await handler.getMyProjects();
+    expect(project?.url).toEqual({
+      board: "https://pub.example.com/?controller=BoardViewController&action=show&project_id=12",
+      list: `${KANBOARD_URL}/?controller=TaskListController&action=show&project_id=12`,
+    });
+  });
+});
+
+describe("Project.token (S21)", () => {
+  it("is parsed tolerantly and never part of a project", async () => {
+    const { handler } = buildHandler([RAW_USER, { ...RAW_PROJECT, token: "s3cr3t" }, [{ ...RAW_PROJECT, token: "s3cr3t" }]]);
+    const one = await handler.getProjectById(12);
+    const list = await handler.getMyProjects();
+    expect(one).not.toHaveProperty("token");
+    expect(JSON.stringify([one, list])).not.toContain("s3cr3t");
+  });
+});
+
+describe("searchTasks — extended rows (S17)", () => {
+  it("returns the joined names and counters, without e-mail, with a built url", async () => {
+    const { handler } = buildHandler([RAW_USER, [RAW_SEARCH_ROW]]);
+    const [row] = await handler.searchTasks({ project_id: 12, query: "status:open" });
+    expect(row).toMatchObject({
+      id: 42,
+      project_name: "Test Project",
+      column_name: "In Progress",
+      swimlane_name: "Default swimlane",
+      category_name: null,
+      assignee_username: "alice",
+      assignee_name: null,
+      nb_comments: 4,
+      nb_subtasks: 2,
+      nb_completed_subtasks: 1,
+      time_estimated: 3.5,
+      time_spent: 1,
+      url: `${KANBOARD_URL}/?controller=TaskViewController&action=show&task_id=42&project_id=12`,
+    });
+    expect(JSON.stringify(row)).not.toContain("example.com/avatars");
+    expect(JSON.stringify(row)).not.toContain("alice@example.com");
+  });
+});
+
+describe("overdue rows", () => {
+  it("parse Kanboard's overdue columns (no is_active, column_id, dates but date_due)", async () => {
+    const overdue = {
+      id: "42",
+      title: "Late",
+      date_due: "1700000000",
+      project_id: "12",
+      creator_id: "0",
+      owner_id: "2",
+      project_name: "Test Project",
+      assignee_username: "alice",
+      assignee_name: "Alice",
+    };
+    const { handler } = buildHandler([RAW_USER, [overdue], [overdue], [overdue]]);
+    const expected = [{ id: 42, project_id: 12, title: "Late", date_due: "2023-11-14T22:13:20.000Z", owner_id: 2, creator_id: null }];
+    expect(await handler.getMyOverdueTasks()).toEqual(expected);
+    expect(await handler.getOverdueTasks()).toEqual(expected);
+    expect(await handler.getOverdueTasksByProject(12)).toEqual(expected);
+  });
+});
+
+describe("getTaskTags (S23)", () => {
+  it("decodes {tag_id: name} into names, and {} / [] into []", async () => {
+    const { handler, callMock } = buildHandler([RAW_USER, { "3": "bug", "5": "ui" }, {}, []]);
+    expect(await handler.getTaskTags(42)).toEqual(["bug", "ui"]);
+    expect(callMock).toHaveBeenCalledWith("getTaskTags", { task_id: 42 });
+    expect(await handler.getTaskTags(42)).toEqual([]);
+    expect(await handler.getTaskTags(42)).toEqual([]);
+  });
+
+  it("false or a non-object → UPSTREAM_ERROR", async () => {
+    const { handler } = buildHandler([RAW_USER, false, "bug"]);
+    expect(codeOf(await rejection(handler.getTaskTags(42)))).toMatch(/^UPSTREAM_ERROR \[getTaskTags\]: /);
+    expect(codeOf(await rejection(handler.getTaskTags(42)))).toMatch(/^UPSTREAM_ERROR \[getTaskTags\]: /);
+  });
+});
+
+describe("getAllComments (S18)", () => {
+  it("returns id, task_id, user_id, username, name, dates and comment — no e-mail, no avatar", async () => {
+    const raw = [
+      {
+        id: "9",
+        date_creation: "1700000000",
+        date_modification: "1700000100",
+        task_id: "42",
+        user_id: "2",
+        comment: "Looks good",
+        visibility: "app-user",
+        username: "alice",
+        name: "Alice",
+        email: "alice@example.com",
+        avatar_path: "avatars/2.png",
+      },
+      { id: "10", date_creation: "1700000200", date_modification: "0", task_id: "42", user_id: "0", comment: "", username: null, name: null },
+    ];
+    const { handler, callMock } = buildHandler([RAW_USER, raw]);
+    const comments = await handler.getAllComments(42);
+    expect(callMock).toHaveBeenCalledWith("getAllComments", { task_id: 42 });
+    expect(comments).toEqual([
+      {
+        id: 9,
+        task_id: 42,
+        user_id: 2,
+        username: "alice",
+        name: "Alice",
+        date_creation: "2023-11-14T22:13:20.000Z",
+        date_modification: "2023-11-14T22:15:00.000Z",
+        comment: "Looks good",
+      },
+      {
+        id: 10,
+        task_id: 42,
+        user_id: null,
+        username: null,
+        name: null,
+        date_creation: "2023-11-14T22:16:40.000Z",
+        date_modification: null,
+        comment: "",
+      },
+    ]);
+  });
+});
+
+describe("readBatch", () => {
+  it("an empty request makes no call", async () => {
+    const { handler, batchMock } = buildHandler([RAW_USER]);
+    expect(await handler.readBatch({})).toEqual({
+      searches: [],
+      taskTags: new Map(),
+      projectUsers: new Map(),
+      comments: new Map(),
+      subtasks: new Map(),
+    });
+    expect(batchMock).not.toHaveBeenCalled();
+  });
+
+  it("sends one batch with unique ids and decodes each answer like the single call", async () => {
+    const { handler, batchMock } = buildHandler([RAW_USER]);
+    batchMock.mockImplementation((calls) =>
+      Promise.resolve(
+        calls.map((c) => {
+          const answers: Record<string, unknown> = {
+            searchTasks: [RAW_SEARCH_ROW],
+            getTaskTags: { "1": "bug" },
+            getProjectUsers: { "2": "Alice" },
+            getAllComments: [],
+            getAllSubtasks: [RAW_SUBTASK],
+          };
+          return { ok: true as const, index: c.id, result: answers[c.method] };
+        }),
+      ),
+    );
+
+    const result = await handler.readBatch({
+      searches: [{ project_id: 12, query: "id:42" }],
+      taskTags: [42],
+      projectUsers: [12],
+      comments: [42],
+      subtasks: [42],
+    });
+
+    expect(batchMock).toHaveBeenCalledOnce();
+    const calls = batchMock.mock.calls[0]?.[0] ?? [];
+    expect(calls.map((c) => [c.method, c.params])).toEqual([
+      ["searchTasks", { project_id: 12, query: "id:42" }],
+      ["getTaskTags", { task_id: 42 }],
+      ["getProjectUsers", { project_id: 12 }],
+      ["getAllComments", { task_id: 42 }],
+      ["getAllSubtasks", { task_id: 42 }],
+    ]);
+    expect(new Set(calls.map((c) => c.id)).size).toBe(calls.length);
+    expect(result.searches[0]?.[0]).toMatchObject({ id: 42, column_name: "In Progress" });
+    expect(result.taskTags.get(42)).toEqual(["bug"]);
+    expect(result.projectUsers.get(12)).toEqual([{ user_id: 2, username: "Alice" }]);
+    expect(result.comments.get(42)).toEqual([]);
+    expect(result.subtasks.get(42)?.[0]?.id).toBe(5);
+  });
+
+  it("an item error 403 → FORBIDDEN; any other item error → UPSTREAM_ERROR", async () => {
+    const { handler, batchMock } = buildHandler([RAW_USER]);
+    batchMock.mockResolvedValueOnce([{ ok: false, index: 1, error: { code: 403, message: "Forbidden" } }]);
+    batchMock.mockResolvedValueOnce([{ ok: false, index: 1, error: { code: -32601, message: "Method not found" } }]);
+
+    const forbidden = await rejection(handler.readBatch({ taskTags: [42] }));
+    const failed = await rejection(handler.readBatch({ taskTags: [42] }));
+
+    expect(codeOf(forbidden)).toBe("FORBIDDEN [getTaskTags]: Forbidden");
+    expect(codeOf(failed)).toBe("UPSTREAM_ERROR [getTaskTags]: Method not found");
+  });
+
+  it("a malformed item → UPSTREAM_ERROR", async () => {
+    const { handler, batchMock } = buildHandler([RAW_USER]);
+    batchMock.mockResolvedValueOnce([{ ok: true, index: 1, result: "not a list" }]);
+
+    expect(codeOf(await rejection(handler.readBatch({ searches: [{ project_id: 12, query: "x" }] })))).toMatch(
+      /^UPSTREAM_ERROR \[searchTasks\]: /,
+    );
   });
 });

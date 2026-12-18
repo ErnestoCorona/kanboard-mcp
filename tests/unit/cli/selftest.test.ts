@@ -87,7 +87,6 @@ const MOCK_PROJECTS: Project[] = [
     name: "Alpha",
     description: "",
     is_active: true,
-    token: "",
     is_public: false,
     is_private: false,
     owner_id: 1,
@@ -96,14 +95,16 @@ const MOCK_PROJECTS: Project[] = [
     show_default_swimlane: true,
     start_date: null,
     end_date: null,
-    url: "http://kanboard.test/?controller=ProjectViewController&action=show&project_id=1",
+    url: {
+      board: "http://kanboard.test/?controller=ProjectViewController&action=show&project_id=1",
+      list: "http://kanboard.test/?controller=ProjectViewController&action=show&project_id=1",
+    },
   },
   {
     id: 2,
     name: "Beta",
     description: "",
     is_active: true,
-    token: "",
     is_public: false,
     is_private: false,
     owner_id: 1,
@@ -112,7 +113,10 @@ const MOCK_PROJECTS: Project[] = [
     show_default_swimlane: true,
     start_date: null,
     end_date: null,
-    url: "http://kanboard.test/?controller=ProjectViewController&action=show&project_id=2",
+    url: {
+      board: "http://kanboard.test/?controller=ProjectViewController&action=show&project_id=2",
+      list: "http://kanboard.test/?controller=ProjectViewController&action=show&project_id=2",
+    },
   },
 ];
 
