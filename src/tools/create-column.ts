@@ -70,7 +70,7 @@ export const createColumnTool = {
   name: "create_column",
   description:
     "Add a column to a Kanboard project board. " +
-    "Project resolved from explicit project_id/project_identifier or .kanboard.yaml. " +
+    "Requires project_id or project_identifier (stdio: or .kanboard.yaml). " +
     "To reorder it use move_column, to rename or change its WIP limit use update_column, to remove it use delete_column. " +
     "Returns { column_id } on success.",
   inputSchema: CreateColumnInput,

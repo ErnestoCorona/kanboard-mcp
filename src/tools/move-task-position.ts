@@ -68,8 +68,8 @@ export const moveTaskPositionTool = {
   description:
     "Move a Kanboard task to a different column, position, or swimlane — this is the only way to change a task's board placement. " +
     "Provide exactly one of column_id or column_name (column_name is resolved case-insensitively). " +
-    "If swimlane_id is omitted, it is resolved from .kanboard.yaml or the first active swimlane. " +
-    "Project is resolved from explicit project_id or project_identifier, or from .kanboard.yaml. " +
+    "If swimlane_id is omitted: the .kanboard.yaml default (stdio), else the first active swimlane. " +
+    "Requires project_id or project_identifier (stdio: or .kanboard.yaml). " +
     "To change other task attributes (title, dates, owner) use update_task instead. " +
     "Returns { ok: true, task_id, column_id, swimlane_id, position } on success.",
   inputSchema: MoveTaskPositionInput,

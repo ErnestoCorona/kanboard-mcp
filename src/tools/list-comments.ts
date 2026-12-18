@@ -71,7 +71,7 @@ export const listCommentsTool = {
     "username, name (the author's display name), date_creation, date_modification and comment (Markdown text). " +
     `limit 1-100 (default ${String(TASK_LIST_DEFAULT_LIMIT)} over HTTP, all comments over stdio), offset default 0. ` +
     "Kanboard hides comments whose visibility is above your role (an app-user sees only comments " +
-    "with visibility app-user); they are not counted.",
+    "with visibility app-user; in delegated mode the role is the service account's, app-user); they are not counted.",
   inputSchema: ListCommentsInput,
   handler: async (raw: unknown, deps: ToolDeps): Promise<ListCommentsResult> => {
     const input = ListCommentsInput.parse(raw);

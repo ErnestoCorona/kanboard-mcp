@@ -24,12 +24,12 @@ export const ListCategoriesInput = z
       .int()
       .positive()
       .optional()
-      .describe("Numeric project id. Falls back to .kanboard.yaml when omitted."),
+      .describe("Numeric project id (stdio: falls back to .kanboard.yaml when omitted)."),
     project_identifier: z
       .string()
       .min(1)
       .optional()
-      .describe("Short project identifier. Falls back to .kanboard.yaml when omitted."),
+      .describe("Short project identifier (stdio: falls back to .kanboard.yaml when omitted)."),
     ...paginationShape(LIST_DEFAULT_LIMIT),
   })
   .strict();
@@ -66,7 +66,7 @@ export const listCategoriesTool = {
   name: "list_categories",
   description:
     "List all categories for a Kanboard project. " +
-    "Provide project_id or project_identifier, or configure .kanboard.yaml in your project root. " +
+    "Requires project_id or project_identifier (stdio: or a .kanboard.yaml in your project root). " +
     "Returns { categories, total, limit, offset } (limit 1-100; default 100 over HTTP, all over stdio) " +
     "of category objects with id, name, and color_id.",
   inputSchema: ListCategoriesInput,

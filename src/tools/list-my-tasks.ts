@@ -80,10 +80,10 @@ interface ListMyTasksResult {
 export const listMyTasksTool = {
   name: "list_my_tasks",
   description:
-    "List open tasks assigned to the currently authenticated user in the resolved project. " +
-    "Requires a project_id (explicit or from .kanboard.yaml). " +
-    "Uses Kanboard search query: assignee:me status:open. " +
-    "In app mode (jsonrpc user) returns tasks assigned to the jsonrpc system user. " +
+    "List the open tasks assigned to you in one project. " +
+    "Requires project_id or project_identifier (stdio: or .kanboard.yaml). " +
+    "You are the authenticated user (in app mode there is none), " +
+    "or in delegated mode the person the request is made for. " +
     "Returns { tasks, total, limit, offset }: tasks sorted by id, " +
     `limit 1-100 (default ${String(TASK_LIST_DEFAULT_LIMIT)} over HTTP, all tasks over stdio), ` +
     "each with names next to the ids, tags and an absolute url.",

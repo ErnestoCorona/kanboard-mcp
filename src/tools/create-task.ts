@@ -67,8 +67,8 @@ export const createTaskTool = {
   name: "create_task",
   description:
     "Create a new task in a Kanboard project. " +
-    "Project is resolved from explicit project_id or project_identifier, or from .kanboard.yaml. " +
-    "Optional fields (column_id, owner_id, category_id, swimlane_id) fall back to .kanboard.yaml defaults when not provided. " +
+    "Requires project_id or project_identifier (stdio: or .kanboard.yaml). " +
+    "Over stdio, optional fields (column_id, owner_id, category_id, swimlane_id) fall back to .kanboard.yaml defaults when not provided. " +
     "To create many tasks at once use create_tasks_batch; to move the task afterward use move_task_position. " +
     "Returns { task_id, project_id } on success.",
   inputSchema: CreateTaskInput,

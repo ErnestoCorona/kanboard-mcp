@@ -41,7 +41,7 @@ export const ListOverdueTasksInput = z
         'Scope of overdue tasks to return: ' +
           '"mine" (default) = tasks overdue for the current user via getMyOverdueTasks; ' +
           '"all" = all overdue tasks across all projects (admin-level) via getOverdueTasks; ' +
-          '"project" = overdue tasks for a specific project (requires project_id or .kanboard.yaml) ' +
+          '"project" = overdue tasks for a specific project (requires project_id or project_identifier; stdio: or .kanboard.yaml) ' +
           'via getOverdueTasksByProject.',
       ),
     project_id: z
@@ -110,10 +110,10 @@ export const listOverdueTasksTool = {
   name: "list_overdue_tasks",
   description:
     'List overdue tasks with configurable scope. ' +
-    'scope="mine" (default): overdue tasks for the authenticated user. ' +
-    'scope="all": all overdue tasks across all projects (admin token required). ' +
-    'scope="project": overdue tasks for a specific project (pass project_id or use .kanboard.yaml). ' +
-    'Note: getOverdueTasksByUser is not supported by the Kanboard JSON-RPC API. ' +
+    'scope="mine" (default): your overdue tasks. ' +
+    'scope="all": all overdue tasks across all projects (needs an administrator or the application token; ' +
+    "in delegated mode: the projects the person can see). " +
+    'scope="project": one project (project_id or project_identifier; stdio: or .kanboard.yaml). ' +
     'Returns { tasks, total, limit, offset }: tasks sorted by id, ' +
     `limit 1-100 (default ${String(TASK_LIST_DEFAULT_LIMIT)} over HTTP, all tasks over stdio), ` +
     "each with names next to the ids, tags and an absolute url; " +

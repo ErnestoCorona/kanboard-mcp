@@ -27,12 +27,12 @@ export const ListProjectUsersInput = z
       .int()
       .positive()
       .optional()
-      .describe("Numeric project id. Falls back to .kanboard.yaml when omitted."),
+      .describe("Numeric project id (stdio: falls back to .kanboard.yaml when omitted)."),
     project_identifier: z
       .string()
       .min(1)
       .optional()
-      .describe("Short project identifier. Falls back to .kanboard.yaml when omitted."),
+      .describe("Short project identifier (stdio: falls back to .kanboard.yaml when omitted)."),
     ...paginationShape(LIST_DEFAULT_LIMIT),
   })
   .strict();
@@ -69,7 +69,7 @@ export const listProjectUsersTool = {
   name: "list_project_users",
   description:
     "List the members of a Kanboard project (user_id + username pairs). " +
-    "Provide project_id or project_identifier, or configure .kanboard.yaml in your project root. " +
+    "Requires project_id or project_identifier (stdio: or a .kanboard.yaml in your project root). " +
     "Works for any user who can see the project — does not require admin permissions. " +
     "Use the returned user_ids to assign tasks (create_task owner_id), add comments, etc. " +
     "Returns { users, total, limit, offset } sorted by user_id (limit 1-100; default 100 over HTTP, all over stdio).",

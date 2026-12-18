@@ -15,7 +15,7 @@ KANBOARD_URL=https://kanboard.example.com kanboard-mcp --transport http
 - `--transport http`, `--transport=http` or `KANBOARD_MCP_TRANSPORT=http`. The flag wins over the variable. Without either, the server speaks stdio, exactly as before.
 - `KANBOARD_URL` is the only required variable. The server listens on `127.0.0.1:3001` unless `KANBOARD_MCP_HTTP_HOST` / `KANBOARD_MCP_HTTP_PORT` say otherwise. See [Environment variables](#environment-variables).
 - `--read-only` (or `KANBOARD_MCP_READ_ONLY=true`) registers only the read tools. See [Read-only mode](#read-only-mode).
-- When it is ready, the server logs `kanboard-mcp listening (http transport)` on stderr with `name`, `version`, `node`, `host`, `port`, `kanboard_url`, `allowed_origins`, `allow_app_mode`, `read_only`, `max_in_flight` and `upstream_budget_mb`.
+- When it is ready, the server logs `kanboard-mcp listening (http transport)` on stderr with `name`, `version`, `node`, `host`, `port`, `kanboard_url`, `allowed_origins`, `allow_app_mode`, `read_only`, `delegation`, `max_in_flight` and `upstream_budget_mb`.
 - The tool registration is checked once at start, without any call to Kanboard. If it fails, the process exits instead of answering every request with `500`.
 - The server speaks plain HTTP. TLS is the job of a reverse proxy.
 
@@ -64,7 +64,7 @@ Any other path answers `404` `{"error":"Not found."}`, including `/mcp/` with a 
 
 ### Request rules for `POST /mcp`
 
-Checked in this order: method → `Origin` → `Authorization` → application API user → body size → requests in flight (`503`) → JSON values and nesting → JSON → one message object → length of the `id` → the MCP SDK (`Accept`, `Content-Type`, message shape, protocol version). Everything up to the body size is decided from the request head. A body is only turned into text, measured and parsed once its request has a place among the requests in flight.
+Checked in this order: method → `Origin` → `Authorization` → application API user → the rules of [delegated mode](#delegated-identity-on-behalf-of) → body size → requests in flight (`503`) → JSON values and nesting → JSON → one message object → length of the `id` → the MCP SDK (`Accept`, `Content-Type`, message shape, protocol version). Everything up to the body size is decided from the request head. A body is only turned into text, measured and parsed once its request has a place among the requests in flight.
 
 - **Exactly one message per request.** The body is one JSON-RPC message object. A batch (an array, even with one element or none) or any other JSON value answers `400` with code `-32600`. Reason: one request, with credentials nobody has checked yet, could otherwise start as many Kanboard calls as fit into the body.
 - **`Content-Type: application/json`**, otherwise `415`.
@@ -81,7 +81,8 @@ Authorization: Basic base64(<username>:<api_token>)
 ```
 
 - `<username>` is the caller's Kanboard login and `<api_token>` that user's personal API token (Kanboard: **Profile → API**). It is the same pair Kanboard's own JSON-RPC API takes, and the server sends it to Kanboard on every call it makes for that request.
-- No other scheme or header is accepted: `Bearer`, `Token` or `X-Kanboard-*` headers answer `401`.
+- **Use the API token, not the password.** Kanboard's JSON-RPC API also accepts the account's password in place of the token, unless two-factor authentication is on for that account (then only API tokens are accepted). The server passes on whatever it gets, so a client that sends a password works, and its password then travels with every request. Hand out API tokens; they can be revoked one by one.
+- No other scheme or header carries credentials: `Bearer`, `Token`, or credentials in `X-Kanboard-*` headers, answer `401`. (`X-Kanboard-On-Behalf-Of-User-Id` names a person in [delegated mode](#delegated-identity-on-behalf-of); it is no credential.)
 - **The server holds no credentials of its own.** `KANBOARD_USERNAME`, `KANBOARD_API_TOKEN` and `KANBOARD_AUTH_MODE` are not read in HTTP mode. If any of them is set, the server logs a warning at start naming the variables (never their values).
 - **The Kanboard address is fixed** by `KANBOARD_URL`. No header or argument can change where a request, or its credentials, are sent.
 - **A redirect from Kanboard is not followed.** If the JSON-RPC endpoint under `KANBOARD_URL` answers with a redirect (`301`, `302`, `303`, `307`, `308`), the call fails with `UPSTREAM_ERROR`: `Kanboard answered with a redirect (HTTP <status>), which is not followed. KANBOARD_URL must be the final URL of the Kanboard instance.` Following it would send the request, and to the same origin the caller's credentials, wherever the answer points. The target is not shown to the caller; the server logs it at level `warn` (`status`, `location`). Typical cause: `KANBOARD_URL` says `http://` and Kanboard redirects to `https://`. (The stdio transport still follows redirects, as before.)
@@ -101,7 +102,7 @@ The header is malformed, and answered with `401`, unless all of these hold:
 - The username `jsonrpc` (exactly, lower case) is Kanboard's application API user. Its token acts with administrator rights on every project.
 - Over HTTP it is **refused with `403` by default**, before the body is read and before any call to Kanboard.
 - `KANBOARD_MCP_HTTP_ALLOW_APP_MODE=true` accepts it; such a request runs in app mode. The server logs a warning at start while the variable is on.
-- Every other username runs in personal mode: Kanboard's own ACL for that user decides what the request may see and do.
+- Every other username runs in personal mode: Kanboard's own ACL for that user decides what the request may see and do. The exception: an account listed for [delegated mode](#delegated-identity-on-behalf-of) is served only on behalf of a person, never with its own view.
 
 ### Refusals
 
@@ -113,6 +114,8 @@ The header is malformed, and answered with `401`, unless all of these hold:
 
 The body is `{"jsonrpc":"2.0","error":{"code":-32000,"message":"<message>"},"id":null}`.
 
+Delegated mode adds four `403` and two `400` refusals of its own, checked after these: see [Delegated mode reference](./delegated-mode.md#refusals-before-kanboard-is-called).
+
 ## `Origin` and `KANBOARD_MCP_HTTP_ALLOWED_ORIGINS`
 
 - A request to `/mcp` that carries an `Origin` header is refused with `403`, even with valid credentials, unless the value is exactly one of `KANBOARD_MCP_HTTP_ALLOWED_ORIGINS`. Default: none, so every request with `Origin` is refused. Browsers send `Origin`; server-to-server clients do not and are not affected. This keeps a web page from driving a server on `localhost` through a user's browser.
@@ -123,7 +126,11 @@ The body is `{"jsonrpc":"2.0","error":{"code":-32000,"message":"<message>"},"id"
 
 ## Delegated identity (on behalf of)
 
-> **Placeholder.** Delegated identity — a service account calling on behalf of a named person — is being designed for 0.4.0. This build does not implement it. This section will describe it once it exists.
+Off by default. With `KANBOARD_MCP_HTTP_DELEGATION=true`, a service account named in `KANBOARD_MCP_HTTP_DELEGATE_USERS` sends its own `Authorization` and the header `X-Kanboard-On-Behalf-Of-User-Id: <numeric Kanboard user id>`. The server then answers with the read tools only, and only about the active projects that the service account and that person share in Kanboard. Something the person may not see answers like something that does not exist.
+
+- The header is never ignored: it is refused with `403` while delegation is off and from any account that is not listed, and a listed account is refused with `403` **without** it.
+- An account that is not listed and sends no header is served as before (mode 2), unless its username differs from a listed one only in case, accents or trailing blanks (`403`: Kanboard may take it for that account).
+- The full contract (variables, refusals, what is visible, cost, cache, logs): [Delegated mode reference](./delegated-mode.md). Setup: [Serve an assistant on behalf of users](../how-to/serve-an-assistant-on-behalf-of-users.md).
 
 ## Environment variables
 
@@ -136,12 +143,15 @@ The body is `{"jsonrpc":"2.0","error":{"code":-32000,"message":"<message>"},"id"
 | `KANBOARD_MCP_HTTP_ALLOWED_ORIGINS` | none | Comma-separated origins; see [`Origin`](#origin-and-kanboard_mcp_http_allowed_origins). |
 | `KANBOARD_MCP_HTTP_ALLOW_APP_MODE` | `false` | `true` or `false`. |
 | `KANBOARD_MCP_HTTP_MAX_IN_FLIGHT` | `32` | Integer from 1 to 256: requests to `/mcp` in flight at the same time; one more answers `503`. It is one of the two numbers the memory of the server scales with: see [Limits](#limits). |
-| `KANBOARD_MCP_HTTP_UPSTREAM_BUDGET_MB` | `32` | Integer from 8 to 4096: MiB of Kanboard answers that all requests in flight may hold together. One answer may have a quarter of it (8 MiB with the default). A larger answer, and one there is no room for, fails its tool call with `UPSTREAM_ERROR`. The other number the memory scales with: see [Limits](#limits). |
+| `KANBOARD_MCP_HTTP_UPSTREAM_BUDGET_MB` | `24` <!-- PENDING-MEASUREMENT --> | Integer from 8 to 4096: MiB of Kanboard answers that all requests in flight may hold together. One answer may have a quarter of it (6 MiB <!-- PENDING-MEASUREMENT --> with the default). A larger answer, and one there is no room for, fails its tool call with `UPSTREAM_ERROR`. The other number the memory scales with: see [Limits](#limits). |
+| `KANBOARD_MCP_HTTP_DELEGATION` | `false` | `true` or `false`: [delegated mode](./delegated-mode.md). |
+| `KANBOARD_MCP_HTTP_DELEGATE_USERS` | none | Comma-separated usernames of the service accounts that may delegate; required when delegation is on; never `jsonrpc`. |
+| `KANBOARD_MCP_HTTP_DELEGATION_CACHE_SECONDS` | `60` | Integer from 0 to 60: how long a person's projects are remembered in delegated mode; `0` turns the cache off. |
 | `KANBOARD_MCP_READ_ONLY` | `false` | `true` or `false`. `--read-only` wins. |
 | `KANBOARD_TIMEOUT_MS` | `15000` | Positive integer: timeout of each Kanboard call, in milliseconds. |
-| `LOG_LEVEL` | `info` | `trace`, `debug`, `info`, `warn`, `error` or `fatal`. |
+| `LOG_LEVEL` | `info` | `trace`, `debug`, `info`, `warn`, `error` or `fatal`. Unset means `info`. |
 
-- An empty optional variable counts as not set. A compose file that forwards `${VAR:-}` produces exactly that.
+- An empty optional variable counts as not set. A compose file that forwards `${VAR:-}` produces exactly that. **Except `LOG_LEVEL`:** an empty or unknown value stops the process at start with an error of the logger library (`default level:<value> must be included in custom levels`) and a stack trace, before the configuration is checked. Leave it unset or give it one of the six levels.
 - The boolean variables accept exactly `true` or `false`. Anything else stops the start, so a typo never silently turns a protection off.
 - `KANBOARD_MCP_HTTP_MAX_IN_FLIGHT` and `KANBOARD_MCP_HTTP_UPSTREAM_BUDGET_MB` are written as plain integers: no sign, no blanks, no unit and no leading zero. `05` or `64MB` stops the start with a message that names the variable, its range and its default.
 - **Not read in HTTP mode:** `KANBOARD_USERNAME`, `KANBOARD_API_TOKEN`, `KANBOARD_AUTH_MODE`. When any is set, the server warns at start, for example: `KANBOARD_USERNAME / KANBOARD_API_TOKEN are set but ignored by the http transport: every request must send its own Authorization header`.
@@ -152,6 +162,7 @@ Every variable, for both transports: [Configuration reference](./configuration.m
 
 - With `--read-only` or `KANBOARD_MCP_READ_ONLY=true` only the tools annotated `readOnlyHint: true` are registered, and `tools/list` shows only those. It works the same for stdio and HTTP. Which tools read and which write: [Tools reference](./tools.md).
 - A call to a tool that is not registered is answered by the MCP SDK as a tool result with `isError: true` and the text `MCP error -32602: Tool <name> not found`. Nothing reaches Kanboard.
+- A request in [delegated mode](#delegated-identity-on-behalf-of) always gets the read tools only, whatever this setting says.
 
 ## What HTTP mode turns off
 
@@ -182,8 +193,8 @@ Anyone who reaches the port can open a connection and start a request without va
 | Requests in flight per connection | one; the next is served when the answer is out, a pipelined one never |
 | Pipelined requests dropped per connection | 16; one more while an answer is still in flight cuts the connection |
 | Requests to `/mcp` in flight at the same time | 32 (`KANBOARD_MCP_HTTP_MAX_IN_FLIGHT`, 1 to 256), on all connections together; one more answers `503` |
-| Kanboard answers held by all requests in flight together | 32 MiB (`KANBOARD_MCP_HTTP_UPSTREAM_BUDGET_MB`, 8 to 4096); an answer there is no room for fails its tool call |
-| One answer of Kanboard | a quarter of that: 8 MiB; a larger one fails its tool call |
+| Kanboard answers held by all requests in flight together | 24 MiB <!-- PENDING-MEASUREMENT --> (`KANBOARD_MCP_HTTP_UPSTREAM_BUDGET_MB`, 8 to 4096); an answer there is no room for fails its tool call |
+| One answer of Kanboard | a quarter of that: 6 MiB <!-- PENDING-MEASUREMENT -->; a larger one fails its tool call |
 | Answer taken by the client | within 30 s after the server has written it |
 | Messages per request | one (no batch) |
 | Each Kanboard call | `KANBOARD_TIMEOUT_MS` (default 15 s) |
@@ -197,56 +208,52 @@ These values are built in, except two: the number of requests in flight (`KANBOA
   - 256 request bodies that are still arriving, 1 MiB each, as bytes outside the JavaScript heap. A body stays bytes until its request has a place among the requests in flight; a request that finds none is answered `503` and its bytes are dropped, neither measured nor parsed.
   - 32 requests in flight (`KANBOARD_MCP_HTTP_MAX_IN_FLIGHT`), each with its own Kanboard client, MCP server, answer and parsed message. There are never more parsed messages than requests in flight.
   - Per connection one written answer, for at most 30 s, plus one request that waits for it and up to 16 pipelined requests that are never served. An answer that reports an error repeats at most 4 096 characters of its request.
-  - 32 MiB of Kanboard answers (`KANBOARD_MCP_HTTP_UPSTREAM_BUDGET_MB`), held by the requests in flight together, at most 8 MiB in one answer. This is the only part that needs a caller Kanboard accepts.
+  - 24 MiB <!-- PENDING-MEASUREMENT --> of Kanboard answers (`KANBOARD_MCP_HTTP_UPSTREAM_BUDGET_MB`), held by the requests in flight together, at most 6 MiB <!-- PENDING-MEASUREMENT --> in one answer. This is the only part that needs a caller Kanboard accepts.
 
   The 256 connections alone do not bound the work: the cap on requests in flight does. The price of the connection limit: whoever reaches the port directly can occupy every slot with silent connections for up to 10 s at a time.
-- **How much memory that is.** Measured on Node.js 24.12, macOS, arm64, with `--max-old-space-size=512`, the server started from source. "Heap" is the JavaScript heap in use after a full garbage collection; the idle server takes 22 MiB. Two things add up: what the requests in flight hold of their own bodies, and what they hold of Kanboard's answers.
+- **How much memory that is.** Measured on Node.js 24.12, macOS, arm64, with `--max-old-space-size=512`, the server started from source. "Heap" is the JavaScript heap in use after a full garbage collection; the idle server takes 22 MiB <!-- PENDING-MEASUREMENT -->. Two things add up: what the requests in flight hold of their own bodies, and what they hold of Kanboard's answers.
 
   What a request holds of its body, measured with the costliest 1 MiB bodies found that the limits allow:
 
   | Request in flight | Heap per request |
   |---|---|
-  | 4 980 values spent on objects whose member names are array indices (1.0 MiB from 41 KiB of text), the rest of the megabyte one string with a character outside Latin-1 (two bytes per character in memory), in the `_meta` of a tool call that waits for Kanboard | 3.1 MiB |
-  | The same objects, and the megabyte as the `content` of `create_comment`, while Kanboard holds that call: the text is held a second time in the call to Kanboard | 5.0 MiB |
+  | 4 980 values spent on objects whose member names are array indices (1.0 MiB from 41 KiB of text), the rest of the megabyte one string with a character outside Latin-1 (two bytes per character in memory), in the `_meta` of a tool call that waits for Kanboard | 3.1 MiB <!-- PENDING-MEASUREMENT --> |
+  | The same objects, and the megabyte as the `content` of `create_comment`, while Kanboard holds that call: the text is held a second time in the call to Kanboard | 5.0 MiB <!-- PENDING-MEASUREMENT --> |
 
   What the requests hold of Kanboard's answers, measured with the budget full and clients that do not take their answers:
 
   | Kanboard answers held | Heap per MiB of answer |
   |---|---|
-  | Four answers of 7.9 MiB to `list_comments`: 100 comments of 83 000 characters each, one character outside Latin-1 (two bytes per character in memory). The tool returns them whole | 4.1 MiB |
-  | Two requests to `list_tasks` with 15.0 MiB each: 100 tasks whose titles are such text, read a second time for the names of the page | 2.1 MiB |
+  | Answers to `list_comments` whose comments are text of escaped quotes and backslashes with one character outside Latin-1. The tool returns them whole | up to 6.1 MiB <!-- PENDING-MEASUREMENT --> |
+  | Answers to `list_comments` whose comments are plain text with one character outside Latin-1 (two bytes per character in memory) | 4.1 MiB <!-- PENDING-MEASUREMENT --> |
+  | Answers to `list_tasks` whose task titles are such text, read a second time for the names of the page | 2.1 MiB <!-- PENDING-MEASUREMENT --> |
 
-  So the heap in use is at most about **requests in flight × 5.0 MiB + budget × 4.1 + 22 MiB**:
+  So the heap in use is at most about **requests in flight × 5.0 MiB <!-- PENDING-MEASUREMENT --> + budget × 6.1 <!-- PENDING-MEASUREMENT --> + 22 MiB <!-- PENDING-MEASUREMENT -->**:
 
   | `KANBOARD_MCP_HTTP_MAX_IN_FLIGHT` | `KANBOARD_MCP_HTTP_UPSTREAM_BUDGET_MB` | Heap in use by that formula |
   |---|---|---|
-  | 16 | 32 | 233 MiB |
-  | 32 (default) | 32 (default) | 313 MiB (measured: 291 MiB) |
-  | 32 | 64 | 444 MiB (measured: the server ran out of memory) |
-  | 64 | 32 | 473 MiB |
-  | 32 | 128 | 707 MiB |
+  | 16 | 24 | … <!-- PENDING-MEASUREMENT --> |
+  | 32 (default) | 24 (default) | … <!-- PENDING-MEASUREMENT --> |
+  | 64 | 24 | … <!-- PENDING-MEASUREMENT --> |
+  | 32 | 64 | … <!-- PENDING-MEASUREMENT --> (with a 512 MB heap, a budget of 64 MiB ended the server: measured) |
 
-  Only the rows that say so were measured; the others are the formula. The formula is what the requests hold once their answers are built. While an answer is parsed and written out it exists several times over, so the result has to stay well below the heap limit: with the defaults it is 61 % of a 512 MiB heap and the worst case held; with a budget of 64 MiB it is 87 %, and the server ran out of memory.
+  The formula is what the requests hold once their answers are built. While an answer is parsed and written out it exists several times over, so the result has to stay well below the heap limit: with the defaults it is … <!-- PENDING-MEASUREMENT --> of a 512 MiB heap.
 
-  What was measured with the defaults. In every case the server stayed alive and `/healthz` answered:
+  What was measured with the defaults:
 
   | Case | Heap in use | Heap before a collection, peak | Resident memory, peak |
   |---|---|---|---|
-  | **Both at once:** 28 `create_comment` calls with the costliest bodies, held by Kanboard, and 4 `list_comments` answers of 7.9 MiB that fill the budget and are not taken | 291 MiB | 302 MiB | 611 MiB |
-  | 32 `create_comment` calls with the costliest bodies, held by Kanboard | 184 MiB | 190 MiB | 395 MiB |
-  | 32 `list_comments` calls with answers of 7.9 MiB, not taken: 4 are served and fill the budget, 28 are told to repeat the call | 152 MiB | 210 MiB | 550 MiB |
-  | 32 `list_comments` calls for a task with 100 comments of 65 000 characters (6.2 MiB), not taken: 5 served, 27 told to repeat | 151 MiB | 225 MiB | 580 MiB |
-  | The same with 30 000 characters per comment (2.9 MiB): 11 served, 21 told to repeat | 154 MiB | 199 MiB | 490 MiB |
-  | The same with 10 000 characters per comment (1.0 MiB): all 32 served | 74 MiB | 179 MiB | 410 MiB |
-  | 64 clients that take answers of 6.2 MiB as fast as they come, for 9 s (text within Latin-1) | 78 MiB | 210 MiB | 732 MiB |
-  | 64 clients that take answers of 7.9 MiB as fast as they come, for 9 s | 90 MiB | 323 MiB | 817 MiB |
-  | 32 `list_tasks` calls for a project whose task list is 30 MiB: every one refused, the list never read to its end | 26 MiB | 38 MiB | 360 MiB |
+  | **Both at once:** 28 `create_comment` calls with the costliest bodies, held by Kanboard, and `list_comments` answers just below the 6 MiB <!-- PENDING-MEASUREMENT --> cap that fill the budget and are not taken | … <!-- PENDING-MEASUREMENT --> | … <!-- PENDING-MEASUREMENT --> | … <!-- PENDING-MEASUREMENT --> |
+  | 32 `create_comment` calls with the costliest bodies, held by Kanboard | 184 MiB <!-- PENDING-MEASUREMENT --> | 190 MiB <!-- PENDING-MEASUREMENT --> | 395 MiB <!-- PENDING-MEASUREMENT --> |
+  | 32 `list_comments` calls with answers just below the cap, not taken: some are served and fill the budget, the others are told to repeat the call | … <!-- PENDING-MEASUREMENT --> | … <!-- PENDING-MEASUREMENT --> | … <!-- PENDING-MEASUREMENT --> |
+  | 64 clients that take answers just below the cap as fast as they come | … <!-- PENDING-MEASUREMENT --> | … <!-- PENDING-MEASUREMENT --> | … <!-- PENDING-MEASUREMENT --> |
+  | 32 `list_tasks` calls for a project whose task list is 30 MiB: every one refused, the list never read to its end | … <!-- PENDING-MEASUREMENT --> | … <!-- PENDING-MEASUREMENT --> | … <!-- PENDING-MEASUREMENT --> |
 
-  - **The first row decided the default budget.** Requests that hold megabyte bodies and requests that hold Kanboard's answers add up. With a budget of 64 MiB that case (answers of 15.9 MiB) ended a server with a 512 MB heap within three seconds, twice out of two; with plain megabyte texts in place of the costliest bodies it stayed alive with 394 MiB in use, and the budget alone, full, took 280 MiB. With 32 MiB the case stays at 291 MiB, 57 % of the heap.
-  - The second row of the first table, and everything about Kanboard's answers, needs a caller Kanboard accepts. A caller with made-up credentials reaches the first row: 121 MiB measured with 32 in flight.
-  - 250 connections at once with such bodies and made-up credentials, whether the answers were read or not: at most 36 MiB of heap in use after a collection and 152 MiB before one, at most 389 MiB of resident memory, the server alive and `/healthz` answering, for `tools/list`, `ping`, an unknown tool and arguments that a tool refuses.
-  - **Resident memory is what a container limit has to cover**, and it is far more than the heap in use. Kanboard's answers are bytes outside the heap while they arrive, and again on their way out to the client; so are the bodies that are still arriving (up to 256 MiB). And the heap is allowed to grow towards its limit before it is collected: clients that simply take large answers quickly drive resident memory higher (817 MiB) than clients that hold them (611 MiB).
-  - Node.js sizes its heap from the memory of the machine or the container. Give the process a heap limit that holds the worst case of your settings (`--max-old-space-size`, in MiB), and the container a memory limit well above the heap limit: with the defaults and a heap of 512 MiB the most measured was 817 MiB, without the 256 MiB of bodies that may be arriving at the same moment, so 1 GiB is the least. Or lower the two variables.
+  - **Bodies and answers add up.** With a budget of 64 MiB the first case (answers of 15.9 MiB) ended a server with a 512 MB heap within three seconds, twice out of two. With the default budget it stays at … <!-- PENDING-MEASUREMENT -->.
+  - The second row of the first table, and everything about Kanboard's answers, needs a caller Kanboard accepts. A caller with made-up credentials reaches the first row: 121 MiB <!-- PENDING-MEASUREMENT --> measured with 32 in flight.
+  - 250 connections at once with such bodies and made-up credentials, whether the answers were read or not: at most 36 MiB <!-- PENDING-MEASUREMENT --> of heap in use after a collection and 152 MiB <!-- PENDING-MEASUREMENT --> before one, at most 389 MiB <!-- PENDING-MEASUREMENT --> of resident memory, the server alive and `/healthz` answering, for `tools/list`, `ping`, an unknown tool and arguments that a tool refuses.
+  - **Resident memory is what a container limit has to cover**, and it is far more than the heap in use. Kanboard's answers are bytes outside the heap while they arrive, and again on their way out to the client; so are the bodies that are still arriving (up to 256 MiB). And the heap is allowed to grow towards its limit before it is collected: clients that simply take large answers quickly drive resident memory higher than clients that hold them.
+  - Node.js sizes its heap from the memory of the machine or the container. Give the process a heap limit that holds the worst case of your settings (`--max-old-space-size`, in MiB), and the container a memory limit well above the heap limit: with the defaults and a heap of 512 MiB the most measured was … <!-- PENDING-MEASUREMENT -->, without the 256 MiB of bodies that may be arriving at the same moment, so 1 GiB <!-- PENDING-MEASUREMENT --> is the least. Or lower the two variables.
   - The numbers are from one platform. Not measured: Linux, Node.js 22, a real Kanboard, the built server instead of one started from source. Measure on yours before you raise a setting far above its default.
 - **5 000 JSON values, 64 levels.** The size of a body does not bound what it parses into: 1 MiB of `[[],[],…]` is 350 000 arrays and took 13.4 MiB of memory per request. So a body is measured as text before it is parsed, and one above a limit answers `400` with code `-32600` (`Invalid request: the message has too many JSON values (limit: 5000).` or `Invalid request: the message is nested too deeply (limit: 64 levels).`) without being parsed. The check comes after the `Authorization` header is parsed, but Kanboard has not checked the credentials at that point, so it is what bounds a caller with made-up ones.
   - **How values are counted:** every `{` and `[`, every `,`, plus one, outside of strings. That is each object, array, string, number, `true`, `false` and `null` once, and each empty object or array twice. The name of a member is not a value. Whatever stands inside a string is not counted: a comment of 900 KiB full of commas, brackets and quotes is one value.
@@ -260,19 +267,19 @@ These values are built in, except two: the number of requests in flight (`KANBOA
   - A request that arrives when the previous answer is already written, but has not left the server completely, waits and is served as soon as that answer is out. A client that waits for each answer can be that far ahead of the server, so it must not lose a request for it. One request can wait per connection. If another arrives behind it, the client is pipelining, and that other request is never served. The waiting one is still served when its turn comes before the server has read the request behind it, and the connection is closed after its answer. When the server reads the request behind it first, the connection is closed as soon as the answer before them is out, and the waiting request is dropped with it.
   - No MCP client in use pipelines (fetch, undici, the MCP SDK and browsers wait for each answer). A keep-alive client that sends one request after another on the same connection is served as always.
 - **`503` when 32 requests are in flight** (or the number set with `KANBOARD_MCP_HTTP_MAX_IN_FLIGHT`). A request to `/mcp` counts from the moment its body has arrived completely, before the body is measured and parsed, until its response is closed. A body that is then refused with `400` gives its place back at once. While 32 are counted, one more answers `503` with `Retry-After: 1` and the message `Server busy: too many requests are being served. Retry in a moment.`: its body is not parsed, nothing is built and Kanboard is not called for it. So a request above the cap answers `503` whatever its body holds, also where the body alone would answer `400`. The checks that need no body still answer as usual (`401`, `403`, `413`). `/healthz` is never counted and never refused.
-- **32 MiB of Kanboard's answers, at most 8 MiB in one** (`KANBOARD_MCP_HTTP_UPSTREAM_BUDGET_MB`; one answer may have a quarter of it). The limits above bound what a request may hold. What Kanboard answers to it they do not: the task list of a large project, or the comments of one task, can be megabytes, and whoever may write to a project can make them so. Without this limit, 32 calls of `list_comments` for a task with 100 comments of 65 000 characters, their answers not taken, ended a server with a 512 MB heap in under two seconds. So the server counts every byte of a Kanboard answer as it arrives (after decompression), for the request that caused it.
-  - **One answer above 8 MiB** is not read: when it declares its length, not at all; otherwise up to the byte that passes the limit. Its tool call fails with `UPSTREAM_ERROR [<method>]: Kanboard's answer is larger than this server reads (limit: 8 MiB per answer). Narrow the request: use a search, or a smaller project scope.`
-  - **All answers together above 32 MiB.** The bytes of a request stay counted until its response is closed: what was parsed from them, and the answer built from that, live until then. While the requests in flight hold 32 MiB together, an answer that does not fit is dropped where the budget ends, and its tool call fails with `UPSTREAM_ERROR [<method>]: This server is holding too much Kanboard data for other requests right now. Repeat the call in a moment; narrow it (a search, a smaller project scope) if it keeps failing.` What was read of the dropped answer is given back at once; the request keeps none of it.
+- **24 MiB <!-- PENDING-MEASUREMENT --> of Kanboard's answers, at most 6 MiB <!-- PENDING-MEASUREMENT --> in one** (`KANBOARD_MCP_HTTP_UPSTREAM_BUDGET_MB`; one answer may have a quarter of it). The limits above bound what a request may hold. What Kanboard answers to it they do not: the task list of a large project, or the comments of one task, can be megabytes, and whoever may write to a project can make them so. Without this limit, 32 calls of `list_comments` for a task with 100 comments of 65 000 characters, their answers not taken, ended a server with a 512 MB heap in under two seconds. So the server counts every byte of a Kanboard answer as it arrives (after decompression), for the request that caused it.
+  - **One answer above 6 MiB <!-- PENDING-MEASUREMENT -->** is not read: when it declares its length, not at all; otherwise up to the byte that passes the limit. Its tool call fails with `UPSTREAM_ERROR [<method>]: Kanboard's answer is larger than this server reads (limit: 6 MiB per answer). Narrow the request: use a search, or a smaller project scope.` <!-- PENDING-MEASUREMENT -->
+  - **All answers together above 24 MiB <!-- PENDING-MEASUREMENT -->.** The bytes of a request stay counted until its response is closed: what was parsed from them, and the answer built from that, live until then. While the requests in flight hold 24 MiB <!-- PENDING-MEASUREMENT --> together, an answer that does not fit is dropped where the budget ends, and its tool call fails with `UPSTREAM_ERROR [<method>]: This server is holding too much Kanboard data for other requests right now. Repeat the call in a moment; narrow it (a search, a smaller project scope) if it keeps failing.` What was read of the dropped answer is given back at once; the request keeps none of it.
   - Neither failure is retried by the server, although reads are otherwise: the same answer would come back. The second one is worth repeating by the caller, the first is not.
   - Every Kanboard call of a request is counted: single calls, batches, and in delegated mode the lookup of the person's projects. A lookup that fails this way fails the request; nothing is released without it.
   - It is the size of the list in Kanboard that counts, not the page a tool returns: `list_tasks` reads every task of the project and `list_comments` every comment of the task before it pages. `search_tasks` with a query that narrows, or a smaller project, is what "narrow the request" means.
-  - It also limits how many large answers are served at the same time: the budget divided by their size. With the default, four requests whose answers are 8 MiB each; a fifth is told to repeat the call until one of the four responses is closed. A client that does not take its answer holds its share for up to 30 s.
+  - It also limits how many large answers are served at the same time: the budget divided by their size. With the default, four requests whose answers are 6 MiB <!-- PENDING-MEASUREMENT --> each; a fifth is told to repeat the call until one of the four responses is closed. A client that does not take its answer holds its share for up to 30 s.
   - stdio is not limited: there the process serves one user, and reads whatever Kanboard answers.
 - **30 s to take an answer.** From the moment the server writes an answer, the client has 30 s to take all of it; after that the connection is closed. An answer nobody reads would otherwise keep its memory, its connection and its place among the requests in flight for as long as the client likes.
 - **A request ends with its client.** When the client closes the connection before it has its answer, the Kanboard call that is pending for it is cancelled, it is not retried, and no further Kanboard call is made for that request. A write that Kanboard had already received may still have happened.
 - There is no rate limiting. That is the reverse proxy's job.
 - **`413`.** A declared `Content-Length` above 1 MiB is refused without reading the body; a body without a declared length as soon as it passes the limit. The server then reads and discards the rest of the body for a bounded time (at most another 1 MiB, at most 5 s, and only while the client keeps sending) before it answers, so that the answer reaches the client. If the body ended within those bounds the connection stays open; otherwise the answer says `Connection: close` and the connection is cut.
-- **`Expect: 100-continue`** (curl sends it for a large body): the server sends `100 Continue` only after the method, `Origin`, `Authorization` and app-mode checks have passed. A refusal comes at once, before the client sends its body.
+- **`Expect: 100-continue`** (curl sends it for a large body): the server sends `100 Continue` only after the method, `Origin`, `Authorization`, app-mode and delegation checks have passed. A refusal comes at once, before the client sends its body.
 
 ## Status codes
 
@@ -288,8 +295,10 @@ Errors the server writes on `/mcp` have the form `{"jsonrpc":"2.0","error":{"cod
 | `400` | The body is a batch (array) or not a JSON object | `-32600` | `Invalid request: send exactly one JSON-RPC message object per HTTP request. Batches are not accepted.` |
 | `400` | The `id` of the message is a string longer than 256 characters | `-32600` | `Invalid request: the id of the message is too long (limit: 256 characters).` |
 | `400` | A JSON object that is not a JSON-RPC message; an unsupported `Mcp-Protocol-Version` header | `-32700` / `-32000` | Message of the MCP SDK |
+| `400` | Delegated mode: the old header `X-Kanboard-On-Behalf-Of`, or an `X-Kanboard-On-Behalf-Of-User-Id` that is not one positive integer. Decided from the head, so before every other `400` | `-32600` | `VALIDATION_ERROR: …`; see [Delegated mode](./delegated-mode.md#refusals-before-kanboard-is-called) |
 | `401` | `Authorization` missing or malformed (header `WWW-Authenticate`) | `-32000` | See [Refusals](#refusals) |
 | `403` | `Origin` not allowed, or the `jsonrpc` user while app mode is off | `-32000` | See [Refusals](#refusals) |
+| `403` | Delegated mode: the header while delegation is off or from an account that is not listed; a listed account without it; another spelling of a listed account | `-32000` | See [Delegated mode](./delegated-mode.md#refusals-before-kanboard-is-called) |
 | `404` | Unknown path | — | `{"error":"Not found."}` |
 | `405` | `/mcp` with any method other than `POST`, including `GET`, `DELETE` and `OPTIONS` (header `Allow: POST`) | `-32000` | `Method not allowed. Use POST.` |
 | `405` | `/healthz` with any method other than `GET` (header `Allow: GET`) | — | `{"error":"Method not allowed. Use GET."}` |
@@ -311,7 +320,7 @@ A tool that fails still answers HTTP `200`: the JSON-RPC result is a tool result
 Three that matter over HTTP:
 
 - **`AUTH_FAILED`** — Kanboard answered HTTP 401: the username or the token of this request is wrong. Shows up at the first tool call, not at `initialize`.
-- **`FORBIDDEN`** — Kanboard answered HTTP 403: the user is authenticated, but may not do this.
+- **`FORBIDDEN`** — Kanboard answered HTTP 403: the user is authenticated, but may not do this. Kanboard answers 403 also for a task or project id that does not exist, so with a personal token a missing id is `FORBIDDEN`, not `NOT_FOUND` ([Errors reference](./errors.md#a-task-or-project-that-does-not-exist)). In delegated mode the texts are fixed: [Delegated mode reference](./delegated-mode.md#not-visible--does-not-exist).
 - **`UPSTREAM_ERROR`** with `Kanboard's answer is larger than this server reads …` or `This server is holding too much Kanboard data for other requests right now. …` — the answer of Kanboard passed a limit of this server: see [Limits](#limits). Narrow the first; repeat the second.
 
 **Known gap: arguments that do not match a tool's input schema** (wrong type, unknown field, value out of range) are rejected by the MCP SDK before any code of this server runs. The answer is a tool result with `isError: true` whose text starts with `MCP error -32602: Input validation error: Invalid arguments for tool <name>:`, not with one of the codes above. Branch on `isError`, and treat a text that starts with `MCP error -32602` as invalid input.
@@ -320,23 +329,24 @@ Three that matter over HTTP:
 
 All logs are JSON lines on stderr.
 
-- **One access line per request**, message `http request`, with `req_id`, `method`, `path` (without the query string), `status`, `duration_ms` and, once the `Authorization` header has been parsed, `user` (the Kanboard username):
+- **One access line per request**, message `http request`, with `req_id`, `method`, `path` (without the query string), `status`, `duration_ms` and, once the `Authorization` header has been parsed, `user` (the Kanboard username) and `user_verified`:
 
   ```json
-  {"level":30,"req_id":"<uuid>","method":"POST","path":"/mcp","status":200,"duration_ms":18,"user":"alice","msg":"http request"}
+  {"level":30,"req_id":"<uuid>","method":"POST","path":"/mcp","status":200,"duration_ms":18,"user":"alice","user_verified":true,"msg":"http request"}
   ```
 
   (Pino's own `time`, `pid` and `hostname` fields are left out here.)
 
 - A refused `jsonrpc` request still names `user`; a `401` has none.
-- `user` is the username the request claims. Kanboard checks it, with the token, on the first tool call.
+- A request in delegated mode adds `on_behalf_of` (the person's Kanboard user id) and `"delegated": true`; a request refused by the rules of delegated mode adds `refused` with the reason code ([Delegated mode, Logs](./delegated-mode.md#logs)).
+- `user` is the username the request **claims**. `user_verified` is `true` once a Kanboard call made with those credentials has succeeded in that request; only then has Kanboard accepted the name with its token. Without it, `user` is the claimed name only: so for `initialize` and `tools/list` (no Kanboard call), for every refusal, and for a request whose Kanboard calls all failed.
 - `path` is the parsed, normalised path of the request target, without host and query string. Requests are routed by the exact target instead, so a `404` line can show `/mcp`: the target was then something that only normalises to it, such as `/x/../mcp`.
 - A request the client gave up before it was answered is logged with `"status": null` and `"aborted": true`. An answer that was written but never taken completely (the client went away, or the 30 s passed) is logged with its `status` and `"aborted": true`.
 - A pipelined request is not executed and gets no access line. The server logs one warning per connection instead, without any part of the request. A request that waited for the previous answer to go out is logged like any other, from the moment it is served.
 - `/healthz` requests are logged at level `debug` only.
 - **Never logged:** the token, the `Authorization` header, the encoded credentials, any other request header, the query string, a request body or a response body. The logger also redacts `authorization` / `Authorization` fields (including `req.headers.authorization`) as a second line of defence.
 - **Warnings while running:** a pipelined request (once per connection); a redirect answered by Kanboard (`method`, `status`, `location`).
-- **Warnings at start:** stdio credentials set but ignored; `LOG_LEVEL` `debug` or `trace` (they log details of the Kanboard calls of every caller — do not use them on a shared production server); a non-loopback `KANBOARD_MCP_HTTP_HOST` (credentials travel unencrypted unless a TLS proxy or a trusted network is in front); `KANBOARD_MCP_HTTP_ALLOW_APP_MODE=true`.
+- **Warnings at start:** stdio credentials set but ignored; `LOG_LEVEL` `debug` or `trace` (they log details of the Kanboard calls of every caller — do not use them on a shared production server); a non-loopback `KANBOARD_MCP_HTTP_HOST` (credentials travel unencrypted unless a TLS proxy or a trusted network is in front); `KANBOARD_MCP_HTTP_ALLOW_APP_MODE=true`; `KANBOARD_MCP_HTTP_DELEGATION=true` (naming the delegating accounts); `KANBOARD_MCP_HTTP_DELEGATE_USERS` set while delegation is off.
 
 ## Shutdown
 
@@ -348,7 +358,7 @@ All logs are JSON lines on stderr.
 
 ## Not included
 
-TLS, rate limiting, sessions, SSE (no fallback to the old HTTP+SSE transport either), JSON-RPC batches, HTTP pipelining, CORS, metrics, `attach_file_to_task`, `.kanboard.yaml`, delegated identity.
+TLS, rate limiting, sessions, SSE (no fallback to the old HTTP+SSE transport either), JSON-RPC batches, HTTP pipelining, CORS, metrics, `attach_file_to_task`, `.kanboard.yaml`, writes in delegated mode.
 
 ## See also
 
@@ -356,4 +366,5 @@ TLS, rate limiting, sessions, SSE (no fallback to the old HTTP+SSE transport eit
 - [Configuration reference](./configuration.md)
 - [Errors reference](./errors.md)
 - [Tools reference](./tools.md)
+- [Delegated mode reference](./delegated-mode.md)
 - [Authentication modes](../explanation/authentication-modes.md)

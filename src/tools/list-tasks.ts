@@ -73,7 +73,7 @@ export const listTasksTool = {
   description:
     "List tasks in a Kanboard project. Returns active tasks by default (status_id=1). " +
     "Pass status_id=0 to list closed/inactive tasks. " +
-    "Project is resolved from explicit project_id or project_identifier, or from .kanboard.yaml. " +
+    "Requires project_id or project_identifier (stdio: or .kanboard.yaml). " +
     "Returns { tasks, project_id, status_id, total, limit, offset }: tasks sorted by id, " +
     `limit 1-100 (default ${String(TASK_LIST_DEFAULT_LIMIT)} over HTTP, all tasks over stdio), ` +
     "each with names next to the ids, tags and an absolute url.",

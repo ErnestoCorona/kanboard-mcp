@@ -30,10 +30,10 @@ There is no `structuredContent` on an error result.
 | Code | When | Retry? |
 |------|------|--------|
 | `AUTH_FAILED` | Kanboard rejected the credentials (HTTP 401: wrong username or token), or the server's `getMe` call failed for them. | No: fix the credentials. |
-| `FORBIDDEN` | Kanboard refused the operation for an authenticated user (HTTP 403: no access to that project or procedure). See the note below. | No. |
-| `NOT_FOUND` | The entity does not exist: task, project, column name, and also a `project_id` / `project_identifier` (argument or `.kanboard.yaml`) that Kanboard does not know. For a project looked up by identifier or by name it also covers a project the caller has no access to: see the note below. | No. |
-| `VALIDATION_ERROR` | The input was rejected before or by a tool check: a missing `project_id` / `project_identifier`, `confirm: true` missing on a destructive tool, mutually exclusive fields, a file over the size cap, a date that cannot be parsed. | No: fix the input. |
-| `UPSTREAM_ERROR` | Any other Kanboard failure: a JSON-RPC error response, a write that Kanboard answered with `false`, HTTP 404 of the JSON-RPC endpoint (wrong `KANBOARD_URL`), HTTP 429, HTTP 5xx, a network error, a malformed response. Over HTTP also an answer of Kanboard above the limits of the server (see the note below). | Reads are already retried (see below); after that, maybe later. |
+| `FORBIDDEN` | Kanboard refused the operation for an authenticated user (HTTP 403: no access to that project or procedure). With a personal token also a task or project id that does not exist: see [below](#a-task-or-project-that-does-not-exist). In [delegated mode](#delegated-mode): the account may not delegate, or the person shares no project with it. | No. |
+| `NOT_FOUND` | The entity does not exist, as far as Kanboard says so: a column name, a project identifier or name (which also covers a project the caller has no access to: see the note below), and with the application token a task or project id. In [delegated mode](#delegated-mode) also anything the person may not see. | No. |
+| `VALIDATION_ERROR` | The input was rejected before or by a tool check: a missing `project_id` / `project_identifier`, `confirm: true` missing on a destructive tool, mutually exclusive fields, a file over the size cap, a date that cannot be parsed, `all_projects` over more than 20 projects, `me` in a search in delegated mode. | No: fix the input. |
+| `UPSTREAM_ERROR` | Any other Kanboard failure: a JSON-RPC error response, a write that Kanboard answered with `false`, HTTP 404 of the JSON-RPC endpoint (wrong `KANBOARD_URL`), HTTP 429, HTTP 5xx, a network error, a malformed response. Over HTTP also a redirect of the Kanboard endpoint and an answer above the limits of the server (see the notes below). In delegated mode also a failed lookup of the person's projects, and a list whose tasks changed while it was read. | Reads are already retried (see below); after that, maybe later. |
 | `TIMEOUT` | The request to Kanboard took longer than `KANBOARD_TIMEOUT_MS` (default 15 000 ms). | Maybe later. |
 | `CONFIG_ERROR` | The server is misconfigured: it started without valid credentials (degraded mode: every tool call fails with this code until the environment is fixed), or a `.kanboard.yaml` is unreadable or invalid. A few tool conditions still use it too: a project without an active swimlane, and an `attach_file_to_task` path that cannot be read. | No: fix the configuration. |
 | `INTERNAL_ERROR` | An unexpected error inside the server. The text is always `INTERNAL_ERROR: An unexpected error occurred.`: no original message, no stack. The server logs the tool name and the error. | No. |
@@ -46,10 +46,18 @@ There is no `structuredContent` on an error result.
 
 | Text | When | Retry? |
 |------|------|--------|
-| `UPSTREAM_ERROR [<method>]: Kanboard's answer is larger than this server reads (limit: 8 MiB per answer). Narrow the request: use a search, or a smaller project scope.` | One answer of Kanboard is larger than a quarter of `KANBOARD_MCP_HTTP_UPSTREAM_BUDGET_MB` (8 MiB with the default of 32). The limit in the text is the one of the server that answered; it is given in bytes when it is not a whole number of MiB. | No: the same answer would come back. Narrow the call (`search_tasks` with a query, a smaller project). |
+| `UPSTREAM_ERROR [<method>]: Kanboard's answer is larger than this server reads (limit: 6 MiB per answer). Narrow the request: use a search, or a smaller project scope.` <!-- PENDING-MEASUREMENT --> | One answer of Kanboard is larger than a quarter of `KANBOARD_MCP_HTTP_UPSTREAM_BUDGET_MB` (6 MiB <!-- PENDING-MEASUREMENT --> with the default of 24 <!-- PENDING-MEASUREMENT -->). The limit in the text is the one of the server that answered; it is given in bytes when it is not a whole number of MiB. | No: the same answer would come back. Narrow the call (`search_tasks` with a query, a smaller project). |
 | `UPSTREAM_ERROR [<method>]: This server is holding too much Kanboard data for other requests right now. Repeat the call in a moment; narrow it (a search, a smaller project scope) if it keeps failing.` | The requests in flight together hold as many bytes of Kanboard answers as the budget allows, and this answer did not fit. | Yes, a moment later: room is made when another response is closed. |
 
 `[<method>]` is the Kanboard method whose answer it was (for a batch, its first method). When it is `getMe`, the result still starts with `UPSTREAM_ERROR`, as for every other `getMe` failure (below). The stdio transport has no such limit.
+
+**A redirect of the Kanboard endpoint (HTTP transport only).** Over HTTP the server does not follow a redirect of `KANBOARD_URL/jsonrpc.php`; following it would send the caller's request, and to the same origin its credentials, wherever the answer points:
+
+```text
+UPSTREAM_ERROR [<method>]: Kanboard answered with a redirect (HTTP <status>), which is not followed. KANBOARD_URL must be the final URL of the Kanboard instance.
+```
+
+Not retried. The target is only in the server's log (level `warn`, `location`). Set `KANBOARD_URL` to the final address. The stdio transport follows redirects.
 
 **`getMe` failures.** The server calls `getMe` once to learn who the credentials belong to. If that call fails because of a timeout or another Kanboard failure, the result reports that cause (`TIMEOUT`, `UPSTREAM_ERROR`), not `AUTH_FAILED`.
 
@@ -57,6 +65,35 @@ There is no `structuredContent` on an error result.
 
 - **Arguments that do not match the tool's input schema** (wrong type, unknown field, value out of range) are rejected by the MCP SDK before the tool runs. That result is also `isError: true`, but its text starts with `MCP error -32602: Input validation error: Invalid arguments for tool <name>:` followed by the schema issues, not with a code from the table.
 - **`create_tasks_batch`** reports per-task failures inside a successful result (`failed[].error.code`), not as an error result.
+
+## A task or project that does not exist
+
+Kanboard checks a user's access to a task or a project before it looks the id up. For a user (a personal token, in stdio or over HTTP) an id that does not exist has no project the user has a role in, so Kanboard answers HTTP 403, exactly as for a task or project the user may not see. The server cannot tell the two apart. The application user `jsonrpc` is not checked, and gets Kanboard's `null`.
+
+| Token | Task id that does not exist (`get_task`) | `project_id` that does not exist (`list_tasks` and every tool that resolves a project) |
+|-------|------------------------------------------|--------------------------------------------|
+| Personal | `FORBIDDEN [getTask]: HTTP 403 Unauthorized/Forbidden` | `FORBIDDEN [getProjectById]: HTTP 403 Unauthorized/Forbidden` |
+| Application (`jsonrpc`) | `NOT_FOUND [getTask]: getTask: entity not found` | `NOT_FOUND: Project ID <id> (passed as project_id argument) does not exist on the Kanboard server. Check the project_id.` (stdio adds `or update your .kanboard.yaml`) |
+| Delegated mode | `NOT_FOUND: Task <id> not found.` | `NOT_FOUND: Project not found.` |
+
+`get_project` with `project_id` reports `getProjectById` the same way (`NOT_FOUND [getProjectById]: getProjectById: entity not found` with the application token).
+
+## Delegated mode
+
+In [delegated mode](./delegated-mode.md) these texts are fixed: they carry no Kanboard message and no method name, so that two causes that must look alike give the same bytes.
+
+| Text | When |
+|------|------|
+| `NOT_FOUND: Task <id> not found.` | The task does not exist, or the person may not see it (wherever it is) |
+| `NOT_FOUND: Project not found.` | The project does not exist, or the person may not see it |
+| `FORBIDDEN: the delegated user has no access to any project available to this server.` | The person shares no project with the service account, or the id belongs to nobody. `FORBIDDEN`, not `NOT_FOUND`, and the same text for both causes. |
+| `FORBIDDEN: this account is not accepted for delegated requests: it must be an active Kanboard user with the application role "User" (app-user), listed in KANBOARD_MCP_HTTP_DELEGATE_USERS.` | Kanboard does not confirm the service account |
+| `FORBIDDEN: a service account cannot send requests on behalf of itself.` | The header names the service account's own id |
+| `FORBIDDEN: this operation is not available in delegated mode.` | A call outside the read allow-list (no read tool makes one) |
+| `VALIDATION_ERROR: "me" is not available in a delegated search; use assigned_to_me: true or assignee:<username>.` | A search query that uses `me` |
+| `UPSTREAM_ERROR: Kanboard's data changed while this result was read; repeat the call.` | A task of a result over several tasks (or a project, for overdue tasks) was no longer visible at the check after the read. Repeat the call. |
+
+The person's projects are looked up with the service account's token; a failure there is reported with its own code (`UPSTREAM_ERROR`, `TIMEOUT`, `AUTH_FAILED`), and the tool call returns nothing. The refusals at HTTP level (`403`, `400`) are not tool results: see [Delegated mode reference](./delegated-mode.md#refusals-before-kanboard-is-called).
 
 ## Project context
 
@@ -66,7 +103,7 @@ Tools that work on a project (`list_tasks`, `create_task`, `list_columns`, ...) 
 VALIDATION_ERROR: Cannot resolve project context: project_id or project_identifier is required.
 ```
 
-A `project_id` that does not exist:
+A `project_id` that does not exist, with the application token (with a personal token Kanboard answers `FORBIDDEN [getProjectById]: HTTP 403 Unauthorized/Forbidden`, see [above](#a-task-or-project-that-does-not-exist)):
 
 ```text
 NOT_FOUND: Project ID 9999 (passed as project_id argument) does not exist on the Kanboard server. Check the project_id.
@@ -107,7 +144,16 @@ See [Retry and redaction](../explanation/retry-and-redaction.md) for the design 
 }
 ```
 
-### Task not found
+### Task not found, or not accessible, with a personal token
+
+```json
+{
+  "isError": true,
+  "content": [{ "type": "text", "text": "FORBIDDEN [getTask]: HTTP 403 Unauthorized/Forbidden" }]
+}
+```
+
+### Task not found with the application token
 
 ```json
 {
@@ -125,7 +171,7 @@ See [Retry and redaction](../explanation/retry-and-redaction.md) for the design 
 }
 ```
 
-### Server started without credentials
+### Server started without credentials (stdio)
 
 ```json
 {
@@ -134,7 +180,12 @@ See [Retry and redaction](../explanation/retry-and-redaction.md) for the design 
 }
 ```
 
+### An error text that was cut (HTTP transport)
+
+Over HTTP every error text is cut at 4 096 characters and ends with `… (truncated)`: see [HTTP transport, Limits](./http-transport.md#limits).
+
 ## See also
 
 - [Tools reference](./tools.md) for tool input/output contracts.
+- [Delegated mode reference](./delegated-mode.md) for the refusals of delegated mode.
 - [Retry and redaction](../explanation/retry-and-redaction.md) for the retry-policy rationale.

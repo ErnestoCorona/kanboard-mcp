@@ -74,7 +74,8 @@ export const getTaskTool = {
     "category_name, owner_username, owner_name, creator_username, creator_name), tags, nb_comments, " +
     "nb_subtasks, nb_completed_subtasks, time_estimated, time_spent and an absolute url. " +
     'include: ["comments", "subtasks"] adds the comments (first 25, use list_comments for more) and subtasks ' +
-    "in the same call. Returns NOT_FOUND when the task does not exist.",
+    "in the same call. A task that does not exist is NOT_FOUND with the application token and in delegated mode, " +
+    "FORBIDDEN with a personal token (Kanboard answers 403 for it).",
   inputSchema: GetTaskInput,
   handler: async (raw: unknown, deps: ToolDeps): Promise<GetTaskResult> => {
     const input = GetTaskInput.parse(raw);

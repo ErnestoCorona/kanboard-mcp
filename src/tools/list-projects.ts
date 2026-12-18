@@ -47,8 +47,7 @@ interface ListProjectsResult {
 export const listProjectsTool = {
   name: "list_projects",
   description:
-    "Returns the projects where the authenticated user is a member. " +
-    "Does not list projects in the Kanboard instance that the user has no access to. " +
+    "Returns the active projects you have a role in, directly or through a group (closed projects are not listed). " +
     "Returns { projects, total, limit, offset } (limit 1-100; default 100 over HTTP, all over stdio); " +
     "each project has id, name, " +
     "identifier, description, status flags, dates and absolute board/list URLs.",

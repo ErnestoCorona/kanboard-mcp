@@ -135,7 +135,7 @@ export const createTasksBatchTool = {
     "Bulk-create tasks in a Kanboard project using a single JSON-RPC batch request. " +
     `Accepts 1–${String(BATCH_TASK_CAP)} tasks per call. ` +
     "Non-atomic: partial failure is possible — check failed[] for per-task errors. " +
-    "Optional fields (column_id, owner_id, category_id, swimlane_id) fall back to .kanboard.yaml defaults when not provided. " +
+    "Over stdio, optional fields (column_id, owner_id, category_id, swimlane_id) fall back to .kanboard.yaml defaults when not provided. " +
     "Returns { created: [...], failed: [...] } — never throws on partial failure.",
   inputSchema: CreateTasksBatchInput,
   handler: async (raw: unknown, deps: ToolDeps): Promise<CreateTasksBatchResult> => {

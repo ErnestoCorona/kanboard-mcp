@@ -67,7 +67,8 @@ export const getProjectTool = {
     "Retrieve a single Kanboard project. Provide exactly one of: project_id (number), " +
     "project_identifier (short string like 'PRJ'), or project_name (full name). " +
     "Returns { project } with absolute board/list URLs (never the project's public-access token). " +
-    "Returns NOT_FOUND when no match exists or the caller has no access to the project.",
+    "Returns NOT_FOUND when no match exists or the caller has no access to the project. " +
+    "(By project_id with a personal token Kanboard answers FORBIDDEN for both.)",
   inputSchema: GetProjectInput,
   handler: async (raw: unknown, deps: ToolDeps): Promise<GetProjectResult> => {
     const parsed = GetProjectInput.safeParse(raw);

@@ -145,7 +145,8 @@ export const searchTasksTool = {
     "Search tasks with Kanboard's search syntax (status:open, assignee:<name>, due:<today, column:<name>, " +
     "category:<name>, tag:<name>, free text in the title, ...) in one project (project_id or project_identifier), " +
     `or in all your projects with all_projects: true (at most ${String(ALL_PROJECTS_MAX)} projects). ` +
-    "assigned_to_me: true keeps only the tasks assigned to you. " +
+    "assigned_to_me: true keeps only the tasks assigned to you (in delegated mode use it instead of assignee:me, " +
+    "which is refused there). " +
     "Returns { tasks, total, limit, offset, project_id, query }: tasks sorted by id, " +
     `limit 1-100 (default ${String(TASK_LIST_DEFAULT_LIMIT)} over HTTP, all matches over stdio), ` +
     "each with project/column/swimlane/category names, " +
