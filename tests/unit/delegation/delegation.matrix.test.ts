@@ -152,7 +152,14 @@ const MATRIX: Record<string, Row> = {
   list_categories: projectRow("Category of Alpha ALPHA-OPEN", 2),
   list_columns: projectRow("Backlog of Alpha ALPHA-OPEN", 2),
   list_comments: taskRow("comment on 101 ALPHA-OPEN", 1),
-  list_my_tasks: projectRow("task 101 ALPHA-OPEN", 3),
+  list_my_tasks: {
+    ...projectRow("task 101 ALPHA-OPEN", 3),
+    own: [
+      ...projectRow("task 101 ALPHA-OPEN", 3).own,
+      // 0.4.1: without a project, every visible project (S48).
+      { args: {}, shows: "task 101 ALPHA-OPEN" },
+    ],
+  },
   list_overdue_tasks: {
     own: [
       { args: {}, shows: "task 101 ALPHA-OPEN" },
@@ -391,12 +398,13 @@ describe("lists and searches stay inside the visible projects (S30)", () => {
     },
   );
 
-  it("all_projects counts its limit of 20 projects after the filter, not over the account's projects", async () => {
+  it("all_projects counts its project limit after the filter, not over the account's projects", async () => {
     // The service account is in 28 projects, Anna in one of them.
     for (let id = 100; id < 125; id++) {
       h.fake.data.projects.push({ id, name: `Extra ${String(id)} GAMMA-SECRET`, identifier: `EXTRA${String(id)}`, users: { [SERVICE.id]: "project-viewer" } });
     }
-    const plain = await h.serve();
+    // 0.4.1: the limit is KANBOARD_MCP_ALL_PROJECTS_MAX (default 50); 20 is the limit of 0.4.0.
+    const plain = await h.serve({ allProjectsMax: 20 });
 
     const forAnna = await h.callTool(FOR_ANNA, "search_tasks", { all_projects: true, query: "status:open" });
     const account = await h.callTool({ user: { ...SERVICE } }, "search_tasks", { all_projects: true, query: "status:open" }, plain.port);

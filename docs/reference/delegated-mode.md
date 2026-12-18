@@ -161,8 +161,8 @@ A delegated request registers only the 13 read tools, whatever `KANBOARD_MCP_REA
 | `list_columns`, `list_swimlanes`, `list_categories` | The project must be in `visible`; every returned row must carry that project id, or the call fails |
 | `list_project_users` | The project must be in `visible` (its rows carry no project id) |
 | `list_tasks` | The project must be in `visible`; every row must carry that project id |
-| `search_tasks` | One project: it must be in `visible`. `all_projects: true`: the visible projects, at most 20. A query that uses `me` is refused (see [Me](#me)). `assigned_to_me: true` keeps the tasks whose `owner_id` is the person's id |
-| `list_my_tasks` | Searches `status:open assignee:<person id>` in the project; every row must have `owner_id` = the person's id, or the call fails |
+| `search_tasks` | One project: it must be in `visible`. `all_projects: true`: the visible projects, at most `KANBOARD_MCP_ALL_PROJECTS_MAX` (default 50; counted after the filter). A query that uses `me` is refused (see [Me](#me)). `assigned_to_me: true` keeps the tasks whose `owner_id` is the person's id |
+| `list_my_tasks` | With a project (it must be in `visible`): searches `status:open assignee:<person id>` in it. Without a project (0.4.1): the same search in every visible project, at most `KANBOARD_MCP_ALL_PROJECTS_MAX` (default 50; counted after the filter, else `VALIDATION_ERROR` before any search), all in one batch whose items are each checked like any `searchTasks`. Every row must have `owner_id` = the person's id and the project of its search, and every search must succeed, or the call fails and returns no task |
 | `list_overdue_tasks` | `scope: "mine"`: the overdue tasks of the visible projects whose `owner_id` is the person. `scope: "all"`: the overdue tasks of the visible projects (no administrator token needed). `scope: "project"`: that project, if it is in `visible`. Never an `unenriched` list: a task that cannot be read in full fails the call |
 | `get_task` | The task's project must be in `visible`, else `NOT_FOUND: Task <id> not found.` Its tags, and with `include` its comments and subtasks, are read in one batch whose last item looks the task up again; they are released only when that lookup still places the task in a visible project, and so are their errors |
 | `list_comments`, `list_subtasks` | The list and a `getTask` for the task in one batch, the `getTask` last; the list, or its error, is released only when the task is then in a visible project. Every row must belong to the task |
@@ -229,6 +229,7 @@ What each tool then costs, in HTTP round trips to Kanboard:
 | `list_columns`, `list_swimlanes`, `list_categories`, `list_project_users`, `get_task` | 2 |
 | `list_overdue_tasks` (`mine`, `all`) | 1 per 500 visible projects + 1 for the names of the page |
 | `list_tasks`, `search_tasks`, `list_my_tasks`, `list_overdue_tasks` (`project`) | 3 (2 for an empty page) |
+| `search_tasks` with `all_projects`, `list_my_tasks` without a project | 3 (2 for an empty page): `getMyProjects`, one batch with a `searchTasks` per visible project, the names of the page. Measured for 36 visible projects and a page of 25: 88 JSON-RPC calls on a cache hit (1 + 36 searches + 25 tags + 25 task lookups + 1 project's people), 126 on a miss (5 round trips); see [Tools reference, `list_my_tasks`](./tools.md#list_my_tasks) |
 
 In the name batch of a task list, every task that was not read by an `id:` search is looked up with a `getTask` in the same batch: more JSON-RPC calls, the same round trips.
 

@@ -266,22 +266,60 @@ describe("search_tasks — all_projects", () => {
     ]);
   });
 
-  it("refuses more than 20 projects, naming the cap", async () => {
-    const projects = Array.from({ length: 21 }, (_, i) => ({
+  const projectsOfAlice = (count: number): FakeData["projects"] =>
+    Array.from({ length: count }, (_, i) => ({
       id: 300 + i,
       name: `P${String(i)}`,
       identifier: `P${String(i)}`,
       token: "",
       members: [ALICE.id],
     }));
-    const { api, deps } = setup(defaultData({ projects }));
+
+  it("refuses more than 20 projects, naming the cap (stdio: no deps.allProjectsMax, the text of 0.4.0)", async () => {
+    const { api, deps } = setup(defaultData({ projects: projectsOfAlice(21) }));
 
     const text = await errorText(searchTasksTool.handler({ all_projects: true, query: "x" }, deps));
 
-    expect(text).toMatch(/^VALIDATION_ERROR/);
-    expect(text).toContain("at most 20 projects");
-    expect(text).toContain("21");
+    expect(text).toBe(
+      "VALIDATION_ERROR [search_tasks]: all_projects searches at most 20 projects; you are a member of 21. " +
+        "Pass project_id or project_identifier instead.",
+    );
     expect(api.methods()).toEqual(["getMyProjects"]);
+  });
+
+  it("searches exactly 20 projects without deps.allProjectsMax", async () => {
+    const { api, deps } = setup(defaultData({ projects: projectsOfAlice(20) }));
+
+    const { structuredContent } = await searchTasksTool.handler({ all_projects: true, query: "x" }, deps);
+
+    expect(structuredContent.total).toBe(0);
+    expect(api.trips[1]?.methods).toHaveLength(20);
+  });
+
+  it("with deps.allProjectsMax (HTTP): exactly that many are searched, one more is refused naming the variable", async () => {
+    const at = setup(defaultData({ projects: projectsOfAlice(3) }));
+    const over = setup(defaultData({ projects: projectsOfAlice(4) }));
+
+    const ok = await searchTasksTool.handler({ all_projects: true, query: "x" }, { ...at.deps, allProjectsMax: 3 });
+    const text = await errorText(searchTasksTool.handler({ all_projects: true, query: "x" }, { ...over.deps, allProjectsMax: 3 }));
+
+    expect(ok.structuredContent.total).toBe(0);
+    expect(at.api.trips[1]?.methods).toEqual(["searchTasks", "searchTasks", "searchTasks"]);
+    expect(text).toBe(
+      "VALIDATION_ERROR [search_tasks]: all_projects searches at most 3 projects (KANBOARD_MCP_ALL_PROJECTS_MAX); " +
+        "you are a member of 4. Pass project_id or project_identifier instead.",
+    );
+    expect(over.api.methods()).toEqual(["getMyProjects"]);
+  });
+
+  it("with deps.allProjectsMax above 20: more than 20 projects are searched in one batch", async () => {
+    const { api, deps } = setup(defaultData({ projects: projectsOfAlice(36) }));
+
+    const { structuredContent } = await searchTasksTool.handler({ all_projects: true, query: "x" }, { ...deps, allProjectsMax: 50 });
+
+    expect(structuredContent.total).toBe(0);
+    expect(api.trips.map((t) => t.kind)).toEqual(["call", "batch"]);
+    expect(api.trips[1]?.methods).toHaveLength(36);
   });
 
   it("cannot be combined with project_id or project_identifier", async () => {

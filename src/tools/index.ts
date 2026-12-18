@@ -153,6 +153,13 @@ export { updateTaskTool } from "./update-task.js";
  * `me` in a query and applies `assigned_to_me` by this id. The handler of such
  * a request is the delegated one (`src/delegation/`), which enforces what the
  * person may read; this field only tells the tools who "me" is.
+ *
+ * `allProjectsMax` (default unset): the most projects one search over all of
+ * a caller's projects covers, `search_tasks` with `all_projects: true` and
+ * `list_my_tasks` without a project (`./all-projects.ts`). The HTTP transport
+ * sets it from `KANBOARD_MCP_ALL_PROJECTS_MAX` (default 50), and a caller
+ * above it gets a `VALIDATION_ERROR` that names the variable. Unset (stdio,
+ * which does not read the variable): 20, as in 0.4.0.
  */
 export interface ToolDeps {
   handler: KanboardHandler;
@@ -161,6 +168,7 @@ export interface ToolDeps {
   localConfig?: boolean;
   pageByDefault?: boolean;
   actingUserId?: number;
+  allProjectsMax?: number;
 }
 
 /**

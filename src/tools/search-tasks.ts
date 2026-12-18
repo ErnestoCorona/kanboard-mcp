@@ -2,8 +2,9 @@
  * search_tasks — Search tasks with Kanboard's search syntax (spec S16).
  *
  * One project (project_id / project_identifier, or .kanboard.yaml in stdio
- * mode), or every project of the caller (`all_projects: true`, at most
- * {@link ALL_PROJECTS_MAX} projects, one JSON-RPC batch).
+ * mode), or every project of the caller (`all_projects: true`, one JSON-RPC
+ * batch, see `./all-projects.ts`): at most `deps.allProjectsMax` projects
+ * over HTTP (`KANBOARD_MCP_ALL_PROJECTS_MAX`, default 50), 20 over stdio.
  *
  * `assigned_to_me: true` keeps the tasks whose `owner_id` is the caller's own
  * user id (`getMe`); the query is sent to Kanboard unchanged (spec S46).
@@ -28,14 +29,12 @@ import { z } from "zod";
 import { resolveProjectContext } from "./kanboard-context.js";
 import { pageSize, paginate, paginationShape, TASK_LIST_DEFAULT_LIMIT } from "./pagination.js";
 import { byTaskId, enrichTaskRows } from "./task-enrichment.js";
+import { callerProjectIds, searchProjects, STDIO_ALL_PROJECTS_MAX } from "./all-projects.js";
 import { ValidationError } from "../shared/errors.js";
 import { assertNoMe } from "../delegation/me-query.js";
 import type { KanboardHandler } from "../handler/kanboard.js";
 import type { Resolvers } from "../handler/resolvers.js";
 import type { TaskRow, TaskView } from "../shared/types.js";
-
-/** Most projects `all_projects: true` searches in one call. */
-export const ALL_PROJECTS_MAX = 20;
 
 /** Longest query accepted. */
 export const QUERY_MAX_LENGTH = 500;
@@ -58,7 +57,8 @@ export const SearchTasksInput = z
       .boolean()
       .optional()
       .describe(
-        `Search every project you are a member of (at most ${String(ALL_PROJECTS_MAX)} projects). ` +
+        "Search every project you are a member of (at most KANBOARD_MCP_ALL_PROJECTS_MAX projects over HTTP, " +
+          `default 50; ${String(STDIO_ALL_PROJECTS_MAX)} over stdio). ` +
           "Cannot be combined with project_id or project_identifier.",
       ),
     query: z
@@ -94,6 +94,8 @@ export interface ToolDeps {
   pageByDefault?: boolean;
   /** Delegated mode: the person "me" stands for. Unset: the caller (`getMe`). */
   actingUserId?: number;
+  /** Most projects `all_projects` searches (HTTP: `KANBOARD_MCP_ALL_PROJECTS_MAX`). Unset (stdio): 20. */
+  allProjectsMax?: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -120,19 +122,9 @@ interface SearchTasksResult {
 // Helpers
 // ---------------------------------------------------------------------------
 
-async function searchAllProjects(handler: KanboardHandler, query: string): Promise<TaskRow[]> {
-  const projects = await handler.getMyProjects();
-  if (projects.length > ALL_PROJECTS_MAX) {
-    throw new ValidationError(
-      "search_tasks",
-      `all_projects searches at most ${String(ALL_PROJECTS_MAX)} projects; you are a member of ` +
-        `${String(projects.length)}. Pass project_id or project_identifier instead.`,
-    );
-  }
-  const batch = await handler.readBatch({
-    searches: projects.map((p) => ({ project_id: p.id, query })),
-  });
-  return batch.searches.flat();
+async function searchAllProjects(handler: KanboardHandler, query: string, max: number | undefined): Promise<TaskRow[]> {
+  const projectIds = await callerProjectIds(handler, { tool: "search_tasks", what: "all_projects", max });
+  return searchProjects(handler, projectIds, query);
 }
 
 // ---------------------------------------------------------------------------
@@ -144,7 +136,8 @@ export const searchTasksTool = {
   description:
     "Search tasks with Kanboard's search syntax (status:open, assignee:<name>, due:<today, column:<name>, " +
     "category:<name>, tag:<name>, free text in the title, ...) in one project (project_id or project_identifier), " +
-    `or in all your projects with all_projects: true (at most ${String(ALL_PROJECTS_MAX)} projects). ` +
+    "or in all your projects with all_projects: true (at most KANBOARD_MCP_ALL_PROJECTS_MAX projects over HTTP, " +
+    `default 50; ${String(STDIO_ALL_PROJECTS_MAX)} over stdio). ` +
     "assigned_to_me: true keeps only the tasks assigned to you (in delegated mode use it instead of assignee:me, " +
     "which is refused there). " +
     "Returns { tasks, total, limit, offset, project_id, query }: tasks sorted by id, " +
@@ -168,7 +161,7 @@ export const searchTasksTool = {
     let projectId: number | null = null;
     let search: Promise<TaskRow[]>;
     if (input.all_projects === true) {
-      search = searchAllProjects(deps.handler, input.query);
+      search = searchAllProjects(deps.handler, input.query, deps.allProjectsMax);
     } else {
       const ctx = await resolveProjectContext(deps.handler, {
         ...(input.project_id !== undefined ? { explicitProjectId: input.project_id } : {}),

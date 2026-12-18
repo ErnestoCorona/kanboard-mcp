@@ -75,6 +75,19 @@ export const MIN_HTTP_UPSTREAM_BUDGET_MB = 8;
 export const MAX_HTTP_UPSTREAM_BUDGET_MB = 4096;
 
 /**
+ * Default of `KANBOARD_MCP_ALL_PROJECTS_MAX`: the most projects one search
+ * over all of a caller's projects covers (`search_tasks` with `all_projects`,
+ * `list_my_tasks` without a project). Each project is one `searchTasks` item
+ * of one JSON-RPC batch, and its answer is ONE answer of Kanboard, so it has
+ * to fit the cap of one answer (a quarter of
+ * `KANBOARD_MCP_HTTP_UPSTREAM_BUDGET_MB`). 36 projects were the need (L44).
+ */
+export const DEFAULT_ALL_PROJECTS_MAX = 50;
+
+/** Most that `KANBOARD_MCP_ALL_PROJECTS_MAX` accepts. */
+export const MAX_ALL_PROJECTS_MAX = 200;
+
+/**
  * Optional variables where an empty string means "not set". A compose file
  * that forwards `${VAR:-}` produces exactly that, and it must not stop the
  * server from starting.
@@ -92,6 +105,7 @@ const EMPTY_MEANS_UNSET = [
   "KANBOARD_MCP_HTTP_DELEGATION_CACHE_SECONDS",
   "KANBOARD_MCP_HTTP_MAX_IN_FLIGHT",
   "KANBOARD_MCP_HTTP_UPSTREAM_BUDGET_MB",
+  "KANBOARD_MCP_ALL_PROJECTS_MAX",
 ] as const;
 
 const MAX_IN_FLIGHT_MESSAGE =
@@ -103,6 +117,10 @@ const UPSTREAM_BUDGET_MESSAGE =
   "KANBOARD_MCP_HTTP_UPSTREAM_BUDGET_MB must be an integer between " +
   `${String(MIN_HTTP_UPSTREAM_BUDGET_MB)} and ${String(MAX_HTTP_UPSTREAM_BUDGET_MB)} (MiB of Kanboard answers ` +
   `all requests in flight may hold together; default ${String(DEFAULT_HTTP_UPSTREAM_BUDGET_MB)})`;
+
+const ALL_PROJECTS_MAX_MESSAGE =
+  `KANBOARD_MCP_ALL_PROJECTS_MAX must be an integer between 1 and ${String(MAX_ALL_PROJECTS_MAX)} ` +
+  `(most projects one search over all of a caller's projects covers; default ${String(DEFAULT_ALL_PROJECTS_MAX)})`;
 
 const CACHE_SECONDS_MESSAGE =
   "KANBOARD_MCP_HTTP_DELEGATION_CACHE_SECONDS must be an integer between 0 and " +
@@ -264,6 +282,13 @@ const HttpEnvSchema = z.object({
         .min(MIN_HTTP_UPSTREAM_BUDGET_MB, UPSTREAM_BUDGET_MESSAGE)
         .max(MAX_HTTP_UPSTREAM_BUDGET_MB, UPSTREAM_BUDGET_MESSAGE),
     ),
+
+  KANBOARD_MCP_ALL_PROJECTS_MAX: z
+    .string()
+    .regex(/^[1-9][0-9]*$/, ALL_PROJECTS_MAX_MESSAGE)
+    .optional()
+    .transform((v) => (v !== undefined ? Number(v) : DEFAULT_ALL_PROJECTS_MAX))
+    .pipe(z.number().int().min(1, ALL_PROJECTS_MAX_MESSAGE).max(MAX_ALL_PROJECTS_MAX, ALL_PROJECTS_MAX_MESSAGE)),
 });
 
 /**
@@ -347,6 +372,15 @@ export interface HttpEnvConfig {
    * with (see `HttpLimits` in `../transports/http-shared.ts`).
    */
   KANBOARD_MCP_HTTP_UPSTREAM_BUDGET_MB: number;
+  /**
+   * The most projects one search over all of a caller's projects covers:
+   * `search_tasks` with `all_projects: true`, and `list_my_tasks` without a
+   * project. 1 to 200, default 50. A caller with more projects gets a
+   * `VALIDATION_ERROR` that names this variable and both numbers, before any
+   * project is searched. In delegated mode the projects counted are those the
+   * person shares with the service account.
+   */
+  KANBOARD_MCP_ALL_PROJECTS_MAX: number;
 }
 
 /** A copy of `env` in which every variable of `names` that is empty is left out. */
@@ -374,7 +408,8 @@ function withoutEmpty(env: NodeJS.ProcessEnv, names: readonly string[]): Record<
  * required when delegation is on, and never `jsonrpc`),
  * `KANBOARD_MCP_HTTP_DELEGATION_CACHE_SECONDS` (0 to 60, default 60),
  * `KANBOARD_MCP_HTTP_MAX_IN_FLIGHT` (1 to 256, default 32),
- * `KANBOARD_MCP_HTTP_UPSTREAM_BUDGET_MB` (8 to 4096, default 24). An empty
+ * `KANBOARD_MCP_HTTP_UPSTREAM_BUDGET_MB` (8 to 4096, default 24),
+ * `KANBOARD_MCP_ALL_PROJECTS_MAX` (1 to 200, default 50). An empty
  * optional variable counts as not set.
  *
  * `KANBOARD_USERNAME`, `KANBOARD_API_TOKEN` and `KANBOARD_AUTH_MODE` are

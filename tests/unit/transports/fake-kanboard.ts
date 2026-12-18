@@ -35,6 +35,13 @@ export interface FakeProject {
   identifier: string;
   /** Task titles of the project. */
   tasks: string[];
+  /**
+   * User id of the assignee of each task, in the order of `tasks`; 0 or no
+   * entry: nobody. Only a project with this list honours `assignee:<user id>`
+   * and `assignee:me` in `searchTasks` (every task is open); in any other
+   * project a search matches every task whatever its query says, except `id:`.
+   */
+  owners?: readonly number[];
 }
 
 /** One JSON-RPC call as the fake received it. */
@@ -122,7 +129,7 @@ function rawTask(project: FakeProject, title: string, index: number): Record<str
     is_active: "1",
     column_id: "1",
     swimlane_id: "1",
-    owner_id: "0",
+    owner_id: String(project.owners?.[index] ?? 0),
     creator_id: "0",
     category_id: "0",
     color_id: "blue",
@@ -235,9 +242,15 @@ export async function startFakeKanboard(
         if (project === undefined) return [];
         const query = typeof params["query"] === "string" ? params["query"] : "";
         const ids = [...query.matchAll(/\bid:(\d+)/g)].map((m) => Number(m[1]));
+        // Only where the owners are known: `me` is the caller, as Kanboard resolves it.
+        const assignees =
+          project.owners === undefined
+            ? []
+            : [...query.matchAll(/\bassignee:(me|\d+)\b/g)].map((m) => (m[1] === "me" ? user.id : Number(m[1])));
         return project.tasks
           .map((t, i) => rawSearchRow(project, t, i))
-          .filter((row) => ids.length === 0 || ids.includes(Number(row["id"])));
+          .filter((row) => ids.length === 0 || ids.includes(Number(row["id"])))
+          .filter((row) => assignees.length === 0 || assignees.includes(Number(row["owner_id"])));
       }
       case "getTaskTags": {
         // Task ids are project.id * 100 + index + 1 (rawTask).

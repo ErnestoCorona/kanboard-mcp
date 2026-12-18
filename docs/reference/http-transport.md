@@ -144,6 +144,7 @@ Off by default. With `KANBOARD_MCP_HTTP_DELEGATION=true`, a service account name
 | `KANBOARD_MCP_HTTP_ALLOW_APP_MODE` | `false` | `true` or `false`. |
 | `KANBOARD_MCP_HTTP_MAX_IN_FLIGHT` | `32` | Integer from 1 to 256: requests to `/mcp` in flight at the same time; one more answers `503`. It is one of the two numbers the memory of the server scales with: see [Limits](#limits). |
 | `KANBOARD_MCP_HTTP_UPSTREAM_BUDGET_MB` | `24` | Integer from 8 to 4096: MiB of Kanboard answers that all requests in flight may hold together. One answer may have a quarter of it (6 MiB with the default). A larger answer, and one there is no room for, fails its tool call with `UPSTREAM_ERROR`. The other number the memory scales with: see [Limits](#limits). |
+| `KANBOARD_MCP_ALL_PROJECTS_MAX` | `50` | Integer from 1 to 200: most projects one search over all of a caller's projects covers (`search_tasks` with `all_projects: true`, `list_my_tasks` without a project). A caller with more gets `VALIDATION_ERROR` naming the variable and both numbers, before any search. All the searches of one call are one batch and one answer of Kanboard, bounded by the cap of one answer. Cost: [Tools reference, `list_my_tasks`](./tools.md#list_my_tasks). |
 | `KANBOARD_MCP_HTTP_DELEGATION` | `false` | `true` or `false`: [delegated mode](./delegated-mode.md). |
 | `KANBOARD_MCP_HTTP_DELEGATE_USERS` | none | Comma-separated usernames of the service accounts that may delegate; required when delegation is on; never `jsonrpc`. |
 | `KANBOARD_MCP_HTTP_DELEGATION_CACHE_SECONDS` | `60` | Integer from 0 to 60: how long a person's projects are remembered in delegated mode; `0` turns the cache off. |
@@ -153,7 +154,7 @@ Off by default. With `KANBOARD_MCP_HTTP_DELEGATION=true`, a service account name
 
 - An empty optional variable counts as not set, `LOG_LEVEL` included. A compose file that forwards `${VAR:-}` produces exactly that.
 - The boolean variables accept exactly `true` or `false`. Anything else stops the start, so a typo never silently turns a protection off.
-- `KANBOARD_MCP_HTTP_MAX_IN_FLIGHT` and `KANBOARD_MCP_HTTP_UPSTREAM_BUDGET_MB` are written as plain integers: no sign, no blanks, no unit and no leading zero. `05` or `64MB` stops the start with a message that names the variable, its range and its default.
+- `KANBOARD_MCP_HTTP_MAX_IN_FLIGHT`, `KANBOARD_MCP_HTTP_UPSTREAM_BUDGET_MB` and `KANBOARD_MCP_ALL_PROJECTS_MAX` are written as plain integers: no sign, no blanks, no unit and no leading zero. `05` or `64MB` stops the start with a message that names the variable, its range and its default.
 - **Not read in HTTP mode:** `KANBOARD_USERNAME`, `KANBOARD_API_TOKEN`, `KANBOARD_AUTH_MODE`. When any is set, the server warns at start, for example: `KANBOARD_USERNAME / KANBOARD_API_TOKEN are set but ignored by the http transport: every request must send its own Authorization header`.
 
 Every variable, for both transports: [Configuration reference](./configuration.md).

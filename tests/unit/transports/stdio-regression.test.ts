@@ -282,6 +282,22 @@ describe.each(MODES)("stdio regression, $mode mode (S26)", ({ mode, user, env })
     expect(result.structured).toMatchObject({ project_id: BIG_PROJECT.id, total: 40, limit: null, offset: 0 });
   });
 
+  it("2d. list_my_tasks without project_id searches the project of the .kanboard.yaml only, as in 0.4.0 (0.4.1 searches all projects over HTTP only)", async () => {
+    const from = kanboard.calls.length;
+
+    const result = await callTool(server.client, "list_my_tasks", {});
+
+    expect(result.isError, result.text).toBe(false);
+    const tasks = result.structured?.["tasks"] as { id: number }[];
+    expect(tasks.map((t) => t.id)).toEqual(TASK_IDS);
+    expect(result.structured).toMatchObject({ total: 2, limit: null, offset: 0 });
+    const calls = kanboard.calls.slice(from);
+    expect(calls.filter((c) => c.method === "searchTasks").map((c) => c.params)).toEqual([
+      { project_id: PROJECT.id, query: "assignee:me status:open" },
+    ]);
+    expect(methods(calls)).not.toContain("getMyProjects");
+  });
+
   it("3. every Kanboard call carries the Basic credentials of the environment", async () => {
     const result = await callTool(server.client, "list_tasks", { project_id: PROJECT.id });
 
