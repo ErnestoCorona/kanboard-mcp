@@ -157,7 +157,7 @@ describe("bootstrap — registerTools is called", () => {
     expect(depsArg?.resolvers).toBeDefined();
   });
 
-  it("39 tools are registered on the server after bootstrap", () => {
+  it(`${String(toolsIndex.allTools.length)} tools are registered on the server after bootstrap`, () => {
     // Verify indirectly: by spying on server.registerTool BEFORE it's called.
     // We spy on McpServer.prototype.registerTool so ANY instance will record calls.
     const registerToolSpy = vi.spyOn(McpServer.prototype, "registerTool");
@@ -165,7 +165,7 @@ describe("bootstrap — registerTools is called", () => {
     const result = bootstrap(PERSONAL_ENV);
     suppressGetMe(result);
 
-    expect(registerToolSpy).toHaveBeenCalledTimes(39);
+    expect(registerToolSpy).toHaveBeenCalledTimes(toolsIndex.allTools.length);
     // The server returned IS the McpServer that received the calls.
     expect(result.server).toBeInstanceOf(McpServer);
   });
@@ -220,12 +220,12 @@ describe("bootstrap — degraded mode (missing / invalid credentials)", () => {
         expect(result.configError).toBeInstanceOf(ConfigError);
       });
 
-      it("registers all 39 tools (tools/list still works)", () => {
+      it(`registers all ${String(toolsIndex.allTools.length)} tools (tools/list still works)`, () => {
         const registerToolSpy = vi.spyOn(McpServer.prototype, "registerTool");
 
         const result = bootstrap(env);
 
-        expect(registerToolSpy).toHaveBeenCalledTimes(39);
+        expect(registerToolSpy).toHaveBeenCalledTimes(toolsIndex.allTools.length);
         expect(result.server).toBeInstanceOf(McpServer);
       });
 
@@ -250,6 +250,60 @@ describe("bootstrap — degraded mode (missing / invalid credentials)", () => {
       });
     });
   }
+});
+
+// ---------------------------------------------------------------------------
+// Read-only mode — KANBOARD_MCP_READ_ONLY (the CLI's --read-only sets it)
+// ---------------------------------------------------------------------------
+
+describe("bootstrap — KANBOARD_MCP_READ_ONLY", () => {
+  it("is off by default: readOnly false, every tool registered", () => {
+    const registerToolSpy = vi.spyOn(McpServer.prototype, "registerTool");
+
+    const result = bootstrap(PERSONAL_ENV);
+    suppressGetMe(result);
+
+    expect(result.readOnly).toBe(false);
+    expect(registerToolSpy).toHaveBeenCalledTimes(toolsIndex.allTools.length);
+  });
+
+  it.each([
+    ["with credentials", PERSONAL_ENV],
+    ["in degraded mode", { LOG_LEVEL: "error" }],
+  ] as [string, NodeJS.ProcessEnv][])(
+    "=true registers only tools annotated readOnlyHint: true (%s)",
+    (_name, env) => {
+      const registerToolSpy = vi.spyOn(McpServer.prototype, "registerTool");
+
+      const result = bootstrap({ ...env, KANBOARD_MCP_READ_ONLY: "true" });
+      if (result.configError === null) suppressGetMe(result);
+
+      expect(result.readOnly).toBe(true);
+      const registered = registerToolSpy.mock.calls.map(
+        ([name, config]) =>
+          [name, (config as { annotations?: { readOnlyHint?: boolean } }).annotations?.readOnlyHint] as const,
+      );
+      expect(registered.length).toBeGreaterThan(0);
+      expect(registered.length).toBeLessThan(toolsIndex.allTools.length);
+      expect(registered.map(([name]) => name)).toContain("list_projects");
+      for (const [name, readOnlyHint] of registered) {
+        expect(readOnlyHint, name).toBe(true);
+      }
+    },
+  );
+
+  it.each([
+    ["with credentials", PERSONAL_ENV],
+    ["in degraded mode", { LOG_LEVEL: "error" }],
+  ] as [string, NodeJS.ProcessEnv][])(
+    "an invalid value stops startup with a ConfigError instead of guessing (%s)",
+    (_name, env) => {
+      expect(() => bootstrap({ ...env, KANBOARD_MCP_READ_ONLY: "yes" })).toThrow(ConfigError);
+      expect(() => bootstrap({ ...env, KANBOARD_MCP_READ_ONLY: "yes" })).toThrow(
+        'KANBOARD_MCP_READ_ONLY must be "true" or "false"',
+      );
+    },
+  );
 });
 
 // ---------------------------------------------------------------------------
