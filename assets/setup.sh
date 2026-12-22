@@ -51,26 +51,29 @@ say "  ${DIM}}${RESET}"
 say "${DIM}}${RESET}"
 sleep 2.6
 
-# --- Step 2: verify ---------------------------------------------------------
+# --- Step 2: restart and ask ------------------------------------------------
 say ""
-say "${BOLD}${BLUE}② ${RESET}${BOLD}Verify the connection${RESET} ${DIM}(one-shot, from your shell)${RESET}"
+say "${BOLD}${BLUE}② ${RESET}${BOLD}Restart your client and ask${RESET}"
 sleep 0.7
 say ""
 printf '%s ' "${DIM}❯${RESET}"
-type_out "npx @ernestocorona/kanboard-mcp selftest" 0.030
+type_out "Show me all my Kanboard projects" 0.030
 sleep 1.0
 
-# --- Step 3: live output ----------------------------------------------------
-say "${GREEN}[ok]${RESET} kanboard server version: ${BOLD}1.2.45${RESET}"
-sleep 0.55
-say "${GREEN}[ok]${RESET} authenticated as: ${BOLD}ernestocorona${RESET} ${DIM}(id=3)${RESET}"
-sleep 0.55
-say "${GREEN}[ok]${RESET} visible projects: ${BOLD}7${RESET}"
-sleep 0.55
-say "${GREEN}[ok]${RESET} selftest passed ${DIM}(3 checks)${RESET}"
+# --- Step 3: the answer -----------------------------------------------------
+say "${GREEN}●${RESET} kanboard — ${BOLD}list_projects${RESET}"
+sleep 0.8
+say ""
+say "  You have ${BOLD}3 projects${RESET}:"
+sleep 0.3
+say "  • Mobile"
+sleep 0.3
+say "  • Website"
+sleep 0.3
+say "  • Backend"
 sleep 1.1
 
 # --- Done -------------------------------------------------------------------
 say ""
-say "${BOLD}Done${RESET} — restart your client and the ${BOLD}${MAGENTA}39 tools${RESET} are live."
+say "${BOLD}Done${RESET} — your agent can work with ${BOLD}${MAGENTA}Kanboard${RESET} now."
 sleep 2.0

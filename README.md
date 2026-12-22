@@ -63,7 +63,7 @@ The same flow works for every kind of board work — pulling overdue tasks, open
 
 ## 60-second quick start
 
-![Kanboard MCP setup — drop a JSON config block, run the selftest, see four green checks, you're done](./assets/setup.gif)
+![Kanboard MCP setup — drop a JSON config block, restart your client, ask for your projects, you're done](./assets/setup.gif)
 
 ### 1. Get a Kanboard API token
 
@@ -163,7 +163,7 @@ The published image (`ghcr.io/ernestocorona/kanboard-mcp`) is built for `linux/a
 }
 ```
 
-The `-i` flag is mandatory — MCP needs stdin attached to pipe JSON-RPC frames. `--rm` keeps the container ephemeral. Pin to a specific tag (`:0.4`, `:0.4.0`) in production instead of `:latest`.
+The `-i` flag is mandatory — MCP needs stdin attached to pipe JSON-RPC frames. `--rm` keeps the container ephemeral. Pin to a specific tag (`:0.5`, `:0.5.1`) in production instead of `:latest`.
 
 ### Run as a shared HTTP server
 
@@ -251,7 +251,7 @@ default_owner_id: 5
 default_category_id: 3
 ```
 
-You can still override per call by passing `project_id` explicitly. The file is cached for the process lifetime — restart the server to pick up changes.
+You can still override per call by passing `project_id` explicitly. The defaults belong to the project of the file: a call for another project ignores them. The file is cached for the process lifetime — restart the server to pick up changes.
 
 ## Tool catalog
 
