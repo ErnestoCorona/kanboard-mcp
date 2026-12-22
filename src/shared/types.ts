@@ -74,6 +74,16 @@ export type BatchResult<T> =
   | { ok: false; index: number; error: { code: number; message: string } };
 
 // ---------------------------------------------------------------------------
+// Task dates (input)
+// ---------------------------------------------------------------------------
+
+/**
+ * A task date as the tools take it: an ISO 8601 string, epoch seconds, or
+ * `null` for no date. The handler turns it into what Kanboard's API takes.
+ */
+export type TaskDateInput = string | number | null;
+
+// ---------------------------------------------------------------------------
 // Batch create tasks types
 // ---------------------------------------------------------------------------
 
@@ -89,14 +99,12 @@ export interface BatchCreateTasksItem {
   category_id?: number | undefined;
   swimlane_id?: number | undefined;
   color_id?: string | undefined;
-  /** Unix epoch seconds — already converted from ISO 8601 input by the tool layer. */
-  date_due?: number | undefined;
+  date_due?: TaskDateInput | undefined;
   score?: number | undefined;
   priority?: number | undefined;
   reference?: string | undefined;
   tags?: string[] | undefined;
-  /** Unix epoch seconds — already converted from ISO 8601 input by the tool layer. */
-  date_started?: number | undefined;
+  date_started?: TaskDateInput | undefined;
   creator_id?: number | undefined;
 }
 

@@ -40,6 +40,8 @@ There is no `structuredContent` on an error result.
 
 **`FORBIDDEN` and HTTP 401 / 403.** The API client keeps the HTTP status of a 401 or 403 response on the error: 401 is reported as `AUTH_FAILED`, 403 as `FORBIDDEN`.
 
+**A task that was written, with a date that may be off.** `UPSTREAM_ERROR [createTask]: Task 101 was written, but Kanboard did not confirm the timezone the dates were converted to, so a date may be off. …` (also `[updateTask]`, and for `create_tasks_batch` with the ids of the created tasks) means that Kanboard's timezone changed between the question and the write of a [date with an offset](./tools.md#task-dates). The write went through: do not repeat the call, read the task and correct its date.
+
 **A project by identifier or name.** Kanboard gives the same answer (`false`) when no project has that identifier or name and when one exists but the caller has no access to it. The server cannot tell the two apart and reports both as `NOT_FOUND [getProjectByIdentifier]: Project not found or not accessible.` (or `[getProjectByName]`). This applies to `get_project` with `project_identifier` or `project_name`, and to every tool that takes `project_identifier`.
 
 **An answer of Kanboard that is too large (HTTP transport only).** Over HTTP the server bounds what Kanboard may answer; both failures are `UPSTREAM_ERROR`, and neither is retried by the server. The limits and how to set them: [HTTP transport, Limits](./http-transport.md#limits).

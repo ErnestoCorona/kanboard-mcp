@@ -60,12 +60,28 @@ Project results never contain the project's public-access `token`, nor the `publ
 | `get_task` | read-only | `task_id` | `include`: `["comments"]`, `["subtasks"]` or both | The task (see [Task results](#task-results)); with `include`, also `comments` (first 25, as `list_comments` returns them) and `subtasks` (first 100), in the same call. A missing task is `FORBIDDEN` with a personal token, `NOT_FOUND` with the application token and in delegated mode ([Errors](./errors.md#a-task-or-project-that-does-not-exist)) |
 | `list_my_tasks` | read-only | over stdio a project: `project_id` / `project_identifier` (or `.kanboard.yaml`); over HTTP nothing | `project_id` / `project_identifier`, `limit` (default 25 over HTTP; all over stdio), `offset` | Open tasks assigned to the caller: in one project (Kanboard query `assignee:me status:open`), or over HTTP without a project in every project the caller may see; see [below](#list_my_tasks). In app mode there is no user behind `me`, and the result means nothing. In delegated mode the person's: `status:open assignee:<person id>` |
 | `list_overdue_tasks` | read-only | — | `scope` (`mine` default, `all`, `project`), `project_id` / `project_identifier` (for `project`), `limit` (default 25 over HTTP; all over stdio), `offset` | Open tasks whose due date has passed: `{ tasks, total, limit, offset }`, and `unenriched` when Kanboard's overdue list names tasks the caller cannot read in full (see [below](#list_overdue_tasks)). `all` calls Kanboard's `getOverdueTasks`, which needs an administrator or the application token (`FORBIDDEN` otherwise); in delegated mode it means the person's visible projects |
-| `create_task` | writing | `project_id`, `title` | `column_id`, `swimlane_id`, `owner_id`, `category_id`, `color_id`, `priority` (0–3), `description`, `date_due`, `tags` (array of strings), `score`, `reference` | All defaults from `.kanboard.yaml` apply when fields are omitted |
-| `update_task` | writing, destructive | `task_id` | `title`, `description`, `color_id`, `owner_id`, `creator_id`, `date_due`, `category_id`, `score`, `priority`, `reference`, `tags`, `date_started` | Partial update — reassigns owners, edits content. Column and swimlane: `move_task_position`; open / closed: `close_task`, `reopen_task` |
+| `create_task` | writing | `project_id`, `title` | `column_id`, `swimlane_id`, `owner_id`, `category_id`, `color_id`, `priority` (0–3), `description`, `date_due`, `date_started`, `tags` (array of strings), `score`, `reference` | All defaults from `.kanboard.yaml` apply when fields are omitted. Dates: see [below](#task-dates) |
+| `update_task` | writing, destructive | `task_id` | `title`, `description`, `color_id`, `owner_id`, `creator_id`, `date_due`, `category_id`, `score`, `priority`, `reference`, `tags`, `date_started` | Partial update — reassigns owners, edits content. Column and swimlane: `move_task_position`; open / closed: `close_task`, `reopen_task`. Dates: see [below](#task-dates) |
 | `delete_task` | writing, destructive | `task_id`, `confirm: true` | — | Confirm-gated |
 | `close_task` | writing | `task_id` | — | Sets `is_active=0` — archives off the active board, preserved (not deleted). Reversible via `reopen_task` |
 | `reopen_task` | writing | `task_id` | — | Sets `is_active=1` — restores a closed task to the active board. Inverse of `close_task` |
 | `move_task_position` | writing | `task_id`, exactly one of `column_id` / `column_name` | `project_id` / `project_identifier`, `swimlane_id` (default: `.kanboard.yaml`, else the first active swimlane), `position` (default 1) | `position` is 1-based within the destination column; `column_name` is matched case-insensitively |
+
+### Task dates
+
+`date_due` and `date_started` of `create_task`, `update_task` and every entry of `create_tasks_batch`:
+
+| Input | Meaning |
+|-------|---------|
+| `"2026-11-30"` | Midnight (00:00) of that day in your Kanboard timezone |
+| `"2026-11-30T17:00"`, `"2026-11-30 17:00:00"` | That local time in your Kanboard timezone |
+| `"2026-11-30T17:00:00+01:00"`, `"2026-11-30T16:00:00Z"`, `1796054400` (epoch seconds) | That exact moment |
+| `null` | No date: `update_task` clears the field, the create tools leave it out. Epoch `0` means the same |
+
+- **Your Kanboard timezone** is the one your Kanboard user has set, else the one of Kanboard's application settings (in app mode always the latter): the timezone in which Kanboard shows you its dates. It holds for every date without an offset, in all three tools.
+- A write with a date is sent as a JSON-RPC batch that starts with `getTimezone`: Kanboard reads the dates of a lone call, and of the first item of a batch, in the application's timezone, whatever the user has set. An exact moment costs one more round trip: the server asks for the timezone before (`getTimezone`), to convert it. A write without a date, or one that only clears dates, is sent without `getTimezone`.
+- Dates are stored to the minute; seconds are dropped. In the hour that is repeated when clocks go back, the local time stands for two moments, and Kanboard stores one of them (the first, with 1.2.59), so an exact moment in that hour can be an hour off.
+- Anything else is a `VALIDATION_ERROR`, and nothing is written, in `create_tasks_batch` none of the tasks: another format, a day or time that does not exist (`2026-02-30`, `25:00`), a date before 1970 or an epoch in milliseconds.
 
 ### `search_tasks`
 

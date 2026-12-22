@@ -423,46 +423,6 @@ describe("create_tasks_batch tool", () => {
     expect(createTasksBatchMock).not.toHaveBeenCalled();
   });
 
-  // ── date ISO→epoch conversion ──────────────────────────────────────────────
-
-  it("converts ISO 8601 date_due string to epoch seconds for each batch item", async () => {
-    const batchResult: BatchCreateTasksResult = {
-      created: [{ index: 0, task_id: 800, title: "Task 1" }],
-      failed: [],
-    };
-    const { handler, resolvers, createTasksBatchMock } = buildMockDeps({ batchResult });
-    const isoDate = "2026-06-01T00:00:00.000Z";
-    const expectedEpoch = Math.floor(new Date(isoDate).getTime() / 1000);
-
-    await createTasksBatchTool.handler(
-      { project_id: 12, tasks: [{ title: "Task 1", date_due: isoDate }] },
-      { handler, resolvers },
-    );
-
-    const firstCall = createTasksBatchMock.mock.calls[0] as [number, BatchCreateTasksItem[]];
-    const [, items] = firstCall;
-    expect(items[0]?.date_due).toBe(expectedEpoch);
-    expect(typeof items[0]?.date_due).toBe("number");
-  });
-
-  it("passes epoch number date_due through unchanged for batch items", async () => {
-    const batchResult: BatchCreateTasksResult = {
-      created: [{ index: 0, task_id: 801, title: "Task 1" }],
-      failed: [],
-    };
-    const { handler, resolvers, createTasksBatchMock } = buildMockDeps({ batchResult });
-    const epochSeconds = 1780185600;
-
-    await createTasksBatchTool.handler(
-      { project_id: 12, tasks: [{ title: "Task 1", date_due: epochSeconds }] },
-      { handler, resolvers },
-    );
-
-    const firstCall = createTasksBatchMock.mock.calls[0] as [number, BatchCreateTasksItem[]];
-    const [, items] = firstCall;
-    expect(items[0]?.date_due).toBe(epochSeconds);
-  });
-
   // ── v0.3.0: extended fields (creator_id, score, date_started, tags, reference) ─
 
   it("forwards extended fields (creator_id, score, date_started, tags, reference) to handler when present", async () => {
@@ -472,7 +432,6 @@ describe("create_tasks_batch tool", () => {
     };
     const { handler, resolvers, createTasksBatchMock } = buildMockDeps({ batchResult });
     const isoStart = "2026-06-15T08:00:00.000Z";
-    const expectedStartEpoch = Math.floor(new Date(isoStart).getTime() / 1000);
 
     await createTasksBatchTool.handler(
       {
@@ -496,7 +455,7 @@ describe("create_tasks_batch tool", () => {
     const item = items[0];
     expect(item?.creator_id).toBe(7);
     expect(item?.score).toBe(5);
-    expect(item?.date_started).toBe(expectedStartEpoch);
+    expect(item?.date_started).toBe(isoStart); // converted by the handler: task-dates.test.ts
     expect(item?.tags).toEqual(["alpha", "beta"]);
     expect(item?.reference).toBe("https://example.com/issue/42");
   });
@@ -581,25 +540,5 @@ describe("create_tasks_batch tool", () => {
     ).rejects.toThrow();
 
     expect(createTasksBatchMock).not.toHaveBeenCalled();
-  });
-
-  it("converts ISO 8601 date_started string to epoch seconds for batch items", async () => {
-    const batchResult: BatchCreateTasksResult = {
-      created: [{ index: 0, task_id: 920, title: "Started" }],
-      failed: [],
-    };
-    const { handler, resolvers, createTasksBatchMock } = buildMockDeps({ batchResult });
-    const iso = "2026-07-01T12:00:00.000Z";
-    const expectedEpoch = Math.floor(new Date(iso).getTime() / 1000);
-
-    await createTasksBatchTool.handler(
-      { project_id: 12, tasks: [{ title: "Started", date_started: iso }] },
-      { handler, resolvers },
-    );
-
-    const firstCall = createTasksBatchMock.mock.calls[0] as [number, BatchCreateTasksItem[]];
-    const [, items] = firstCall;
-    expect(items[0]?.date_started).toBe(expectedEpoch);
-    expect(typeof items[0]?.date_started).toBe("number");
   });
 });

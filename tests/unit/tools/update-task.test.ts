@@ -13,6 +13,8 @@
  * - Zod: id must be positive integer
  * - handler error propagated
  * - all optional fields forwarded to updateTask
+ *
+ * Dates: task-dates.test.ts.
  */
 
 import { describe, it, expect, vi } from "vitest";
@@ -150,67 +152,5 @@ describe("update_task — handler error propagation", () => {
     await expect(
       updateTaskTool.handler({ task_id: 42, title: "Update" }, deps),
     ).rejects.toBeInstanceOf(KanboardApiError);
-  });
-});
-
-describe("update_task — date ISO→epoch conversion", () => {
-  it("converts ISO 8601 date_due string to epoch seconds before calling handler", async () => {
-    const { deps, updateTaskMock } = buildDeps();
-    const isoDate = "2026-06-01T00:00:00.000Z";
-    const expectedEpoch = Math.floor(new Date(isoDate).getTime() / 1000);
-
-    await updateTaskTool.handler({ task_id: 42, date_due: isoDate }, deps);
-
-    const callArgs = updateTaskMock.mock.calls[0]?.[0] as HandlerUpdateTaskInput | undefined;
-    expect(callArgs?.date_due).toBe(expectedEpoch);
-    expect(typeof callArgs?.date_due).toBe("number");
-  });
-
-  it("converts ISO 8601 date_started string to epoch seconds before calling handler", async () => {
-    const { deps, updateTaskMock } = buildDeps();
-    const isoDate = "2026-05-01T08:00:00.000Z";
-    const expectedEpoch = Math.floor(new Date(isoDate).getTime() / 1000);
-
-    await updateTaskTool.handler({ task_id: 42, date_started: isoDate }, deps);
-
-    const callArgs = updateTaskMock.mock.calls[0]?.[0] as HandlerUpdateTaskInput | undefined;
-    expect(callArgs?.date_started).toBe(expectedEpoch);
-    expect(typeof callArgs?.date_started).toBe("number");
-  });
-
-  it("passes epoch number date_due through unchanged", async () => {
-    const { deps, updateTaskMock } = buildDeps();
-    const epochSeconds = 1780185600;
-
-    await updateTaskTool.handler({ task_id: 42, date_due: epochSeconds }, deps);
-
-    const callArgs = updateTaskMock.mock.calls[0]?.[0] as HandlerUpdateTaskInput | undefined;
-    expect(callArgs?.date_due).toBe(epochSeconds);
-  });
-
-  it("passes epoch number date_started through unchanged", async () => {
-    const { deps, updateTaskMock } = buildDeps();
-    const epochSeconds = 1746086400;
-
-    await updateTaskTool.handler({ task_id: 42, date_started: epochSeconds }, deps);
-
-    const callArgs = updateTaskMock.mock.calls[0]?.[0] as HandlerUpdateTaskInput | undefined;
-    expect(callArgs?.date_started).toBe(epochSeconds);
-  });
-
-  it("throws ValidationError for invalid date_due string", async () => {
-    const { deps } = buildDeps();
-
-    await expect(
-      updateTaskTool.handler({ task_id: 42, date_due: "not-a-date" }, deps),
-    ).rejects.toBeInstanceOf(ValidationError);
-  });
-
-  it("throws ValidationError for invalid date_started string", async () => {
-    const { deps } = buildDeps();
-
-    await expect(
-      updateTaskTool.handler({ task_id: 42, date_started: "garbage-date" }, deps),
-    ).rejects.toBeInstanceOf(ValidationError);
   });
 });

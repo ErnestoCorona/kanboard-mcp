@@ -10,7 +10,7 @@
 
 import { z } from "zod";
 import { ValidationError } from "../shared/errors.js";
-import { isoToEpoch } from "../schemas/dates.js";
+import { TASK_DATE_FORMATS } from "../schemas/dates.js";
 import type { KanboardHandler } from "../handler/kanboard.js";
 import type { Resolvers } from "../handler/resolvers.js";
 
@@ -49,13 +49,13 @@ export const UpdateTaskInput = z
     color_id: z.string().optional().describe("New color identifier (e.g. 'blue', 'red')."),
     owner_id: z.number().int().positive().optional().describe("New owner user id."),
     creator_id: z.number().int().positive().optional().describe("New creator user id."),
-    date_due: z.union([z.string(), z.number().int(), z.null()]).optional().describe("New due date as ISO 8601 string, Unix epoch seconds (integer), or null to clear."),
+    date_due: z.union([z.string(), z.number().int(), z.null()]).optional().describe(`New due date. ${TASK_DATE_FORMATS} null clears it.`),
     category_id: z.number().int().positive().optional().describe("New category id."),
     score: z.number().int().optional().describe("New complexity score."),
     priority: z.number().int().optional().describe("New priority."),
     reference: z.string().optional().describe("New external reference (e.g. issue URL)."),
     tags: z.array(z.string()).optional().describe("New array of tag strings (replaces existing)."),
-    date_started: z.union([z.string(), z.number().int(), z.null()]).optional().describe("New start date as ISO 8601 string, Unix epoch seconds (integer), or null to clear."),
+    date_started: z.union([z.string(), z.number().int(), z.null()]).optional().describe(`New start date. ${TASK_DATE_FORMATS} null clears it.`),
   })
   .strict();
 
@@ -120,13 +120,13 @@ export const updateTaskTool = {
       color_id: input.color_id,
       owner_id: input.owner_id,
       creator_id: input.creator_id,
-      date_due: isoToEpoch(input.date_due, "date_due") ?? undefined,
+      date_due: input.date_due,
       category_id: input.category_id,
       score: input.score,
       priority: input.priority,
       reference: input.reference,
       tags: input.tags,
-      date_started: isoToEpoch(input.date_started, "date_started") ?? undefined,
+      date_started: input.date_started,
     });
 
     return {

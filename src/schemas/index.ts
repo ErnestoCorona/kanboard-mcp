@@ -25,7 +25,7 @@ export type {
 } from "./common.js";
 
 // Input-direction date conversion
-export { isoToEpoch } from "./dates.js";
+export { isoToEpoch, kanboardDateFormatter, parseTaskDate } from "./dates.js";
 
 // Entity schemas
 export { ProjectSchema } from "./project.js";

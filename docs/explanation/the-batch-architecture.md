@@ -52,6 +52,8 @@ The server processes them and returns an array of responses, in arbitrary order,
 ]
 ```
 
+When at least one task has a date, the batch of `create_tasks_batch` starts with one `getTimezone` item. Kanboard reads the dates of the first item in the application's timezone and those of every later item in the user's own, so with that item in front all tasks are read in the same timezone, the one the user sees in Kanboard. If a date is an exact moment (with an offset, `Z` or as epoch seconds), the server also asks for the timezone before the batch, to convert it. The item is not one of the tasks: it does not count towards the cap and never shows up in the result. See [Task dates](../reference/tools.md#task-dates).
+
 Three properties of this design matter for our use case:
 
 1. **One round-trip, many operations.** The whole batch ships in a single HTTP POST. Latency is bounded by the slowest individual operation, not by the sum.

@@ -8,7 +8,7 @@
 
 import { z } from "zod";
 import { resolveProjectContext } from "./kanboard-context.js";
-import { isoToEpoch } from "../schemas/dates.js";
+import { TASK_DATE_FORMATS } from "../schemas/dates.js";
 import type { KanboardHandler } from "../handler/kanboard.js";
 import type { Resolvers } from "../handler/resolvers.js";
 
@@ -25,14 +25,14 @@ export const CreateTaskInput = z
     column_id: z.number().int().positive().optional().describe("Column id. Falls back to .kanboard.yaml default_column_id."),
     owner_id: z.number().int().positive().optional().describe("Owner user id. Falls back to .kanboard.yaml default_owner_id."),
     color_id: z.string().optional().describe("Color identifier (e.g. 'blue', 'red')."),
-    date_due: z.union([z.string(), z.number().int(), z.null()]).optional().describe("Due date as ISO 8601 string, Unix epoch seconds (integer), or null to clear."),
+    date_due: z.union([z.string(), z.number().int(), z.null()]).optional().describe(`Due date. ${TASK_DATE_FORMATS} null: no date.`),
     category_id: z.number().int().positive().optional().describe("Category id. Falls back to .kanboard.yaml default_category_id."),
     swimlane_id: z.number().int().positive().optional().describe("Swimlane id. Falls back to .kanboard.yaml default_swimlane_id."),
     score: z.number().int().optional().describe("Task complexity score."),
     priority: z.number().int().optional().describe("Task priority."),
     reference: z.string().optional().describe("External reference (e.g. issue URL)."),
     tags: z.array(z.string()).optional().describe("Array of tag strings."),
-    date_started: z.union([z.string(), z.number().int(), z.null()]).optional().describe("Start date as ISO 8601 string, Unix epoch seconds (integer), or null to clear."),
+    date_started: z.union([z.string(), z.number().int(), z.null()]).optional().describe(`Start date. ${TASK_DATE_FORMATS} null: no date.`),
     creator_id: z.number().int().positive().optional().describe("Creator user id."),
   })
   .strict();
@@ -90,12 +90,12 @@ export const createTaskTool = {
       category_id: input.category_id ?? ctx.defaults.categoryId,
       swimlane_id: input.swimlane_id ?? ctx.defaults.swimlaneId,
       color_id: input.color_id,
-      date_due: isoToEpoch(input.date_due, "date_due") ?? undefined,
+      date_due: input.date_due,
       score: input.score,
       priority: input.priority,
       reference: input.reference,
       tags: input.tags,
-      date_started: isoToEpoch(input.date_started, "date_started") ?? undefined,
+      date_started: input.date_started,
       creator_id: input.creator_id,
     });
 
