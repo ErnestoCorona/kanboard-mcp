@@ -307,6 +307,60 @@ describe("B: an instant is written in the timezone getTimezone reports", () => {
     expect(batch.text).toMatch(/^UPSTREAM_ERROR \[createTask\]: 1 of 2 tasks were written \(id 101\), but .*date/);
   });
 
+  describe("create_tasks_batch under a timezone that changed names the tasks that failed", () => {
+    const MAY_BE_OFF =
+      "but Kanboard did not confirm the timezone the dates were converted to, so a date may be off. " +
+      "Do not repeat the call: read what was written with get_task, and correct a wrong date with update_task.";
+    const createBatch = (titles: string[], failures: Record<string, Answer>) =>
+      fakeKanboard({
+        timezones: ["America/New_York", "Asia/Tokyo"],
+        write: (call) => {
+          const title = String(call.params?.["title"]);
+          return title in failures ? failures[title] : { result: 500 };
+        },
+      }).createBatch(titles.map((title) => ({ title, date_due: 1_796_072_340 })));
+
+    it("each by its index, title and error, in the order of the input", async () => {
+      const batch = await createBatch(['a "quoted"', "b", "c", "d"], {
+        'a "quoted"': { result: false },
+        c: { error: { code: 403, message: "Forbidden" } },
+        d: undefined,
+      });
+
+      expect(batch.isError).toBe(true);
+      expect(batch.text).toBe(
+        `UPSTREAM_ERROR [createTask]: 1 of 4 tasks were written (id 500), ${MAY_BE_OFF} ` +
+          'Failed: index 0 "a \\"quoted\\"": createTask returned false (pre-validate inputs); ' +
+          'index 2 "c": Forbidden; index 3 "d": No response for call id 3.',
+      );
+    });
+
+    it("without failures the text ends as before", async () => {
+      const batch = await createBatch(["a", "b"], {});
+
+      expect(batch.text).toBe(`UPSTREAM_ERROR [createTask]: 2 of 2 tasks were written (id 500, 500), ${MAY_BE_OFF}`);
+    });
+
+    it("cuts long titles and errors, not through a character", async () => {
+      const long = `${"x".repeat(49)}😀${"y".repeat(200)}`;
+      const batch = await createBatch(["a", long], { [long]: { error: { code: -32603, message: "m".repeat(500) } } });
+
+      expect(batch.text.split(" Failed: ")[1]).toBe(`index 1 "${"x".repeat(49)}😀…": ${"m".repeat(80)}….`);
+    });
+
+    it("with more than 20 failures: the first 20 and how many more, within the 4096 characters of an HTTP error", async () => {
+      const titles = Array.from({ length: BATCH_TASK_CAP }, (_, i) => `${String(i)} ${"t".repeat(100)}`);
+      const failures = Object.fromEntries(
+        titles.slice(0, 21).map((title) => [title, { error: { code: -32603, message: "m".repeat(500) } }]),
+      );
+      const batch = await createBatch(titles, failures);
+
+      expect(batch.text.match(/index \d+ /g)).toEqual(Array.from({ length: 20 }, (_, i) => `index ${String(i)} `));
+      expect(batch.text).toMatch(/; and 1 more\.$/);
+      expect(batch.text.length).toBeLessThan(4096);
+    });
+  });
+
   it("a write that failed is reported as failed, whatever the timezone did", async () => {
     const opts: FakeOptions = { timezones: ["America/New_York", "Asia/Tokyo"], write: () => ({ result: false }) };
     const updated = await fakeKanboard(opts).update({ date_due: 1_796_072_340 });

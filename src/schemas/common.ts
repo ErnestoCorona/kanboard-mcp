@@ -2,7 +2,8 @@
  * Shared Zod transforms for Kanboard JSON-RPC response normalization.
  *
  * Kanboard diverges from BookStack in three key ways:
- * 1. Dates are Unix epoch seconds (integer), not ISO 8601 strings.
+ * 1. Dates are Unix epoch seconds (integer), not ISO 8601 strings. Only the
+ *    dates of a project are days, stored as text.
  * 2. Integer IDs are often returned as strings ("1", "0").
  * 3. "0" / "" / 0 means "no value" for nullable foreign-key fields.
  *
@@ -47,6 +48,33 @@ export const epochSeconds = z
 
 /** Inferred output type from {@link epochSeconds}. */
 export type EpochSecondsOutput = z.output<typeof epochSeconds>;
+
+// ---------------------------------------------------------------------------
+// calendarDay
+// ---------------------------------------------------------------------------
+
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * Normalizes a date that Kanboard stores as a day, as the text it was given,
+ * to `YYYY-MM-DD` | null. Never refuses a value: anything that is no day is null.
+ *
+ * - `YYYY-MM-DD` → as it is
+ * - all digits (kanboard-mcp up to 0.4.1 stored the epoch seconds of midnight
+ *   UTC) → the UTC day of that moment
+ * - "", null, "0", missing, anything else → null
+ *
+ * @well-known Applies to: start_date and end_date of a project.
+ */
+export const calendarDay = z.unknown().transform((v): string | null => {
+  const text = typeof v === "number" ? String(v) : v;
+  if (typeof text !== "string") return null;
+  if (DAY.test(text)) return text;
+  if (!/^\d+$/.test(text)) return null;
+  const day = epochSeconds.parse(text)?.slice(0, 10) ?? "";
+  // Beyond the year 9999 an ISO string starts with a sign and more digits.
+  return DAY.test(day) ? day : null;
+});
 
 // ---------------------------------------------------------------------------
 // nullableForeignKey

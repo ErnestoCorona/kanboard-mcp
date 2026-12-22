@@ -11,6 +11,7 @@
 
 // Common transforms
 export {
+  calendarDay,
   epochSeconds,
   nullableForeignKey,
   numericId,
@@ -25,7 +26,7 @@ export type {
 } from "./common.js";
 
 // Input-direction date conversion
-export { isoToEpoch, kanboardDateFormatter, parseTaskDate } from "./dates.js";
+export { kanboardDateFormatter, parseDate } from "./dates.js";
 
 // Entity schemas
 export { ProjectSchema } from "./project.js";

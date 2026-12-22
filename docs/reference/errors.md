@@ -40,7 +40,9 @@ There is no `structuredContent` on an error result.
 
 **`FORBIDDEN` and HTTP 401 / 403.** The API client keeps the HTTP status of a 401 or 403 response on the error: 401 is reported as `AUTH_FAILED`, 403 as `FORBIDDEN`.
 
-**A task that was written, with a date that may be off.** `UPSTREAM_ERROR [createTask]: Task 101 was written, but Kanboard did not confirm the timezone the dates were converted to, so a date may be off. …` (also `[updateTask]`, and for `create_tasks_batch` with the ids of the created tasks) means that Kanboard's timezone changed between the question and the write of a [date with an offset](./tools.md#task-dates). The write went through: do not repeat the call, read the task and correct its date.
+**A task that was written, with a date that may be off.** `UPSTREAM_ERROR [createTask]: Task 101 was written, but Kanboard did not confirm the timezone the dates were converted to, so a date may be off. …` (also `[updateTask]`, and for `create_tasks_batch`, see below) means that Kanboard's timezone changed between the question and the write of a [date with an offset](./tools.md#task-dates). The write went through: do not repeat the call, read the task and correct its date.
+
+For `create_tasks_batch` the text has the ids of the created tasks and, when others failed, ends with those: `1 of 3 tasks were written (id 101), but … Failed: index 1 "Second": createTask returned false (pre-validate inputs); index 2 "Third": Forbidden.` The index is the position in `tasks`, from 0, as in `failed[].index`; create only these again. At most 20 failures are named, then `and <n> more`; titles are cut at 50 characters and messages at 80.
 
 **A project by identifier or name.** Kanboard gives the same answer (`false`) when no project has that identifier or name and when one exists but the caller has no access to it. The server cannot tell the two apart and reports both as `NOT_FOUND [getProjectByIdentifier]: Project not found or not accessible.` (or `[getProjectByName]`). This applies to `get_project` with `project_identifier` or `project_name`, and to every tool that takes `project_identifier`.
 
@@ -68,7 +70,7 @@ Not retried. The target is only in the server's log (level `warn`, `location`). 
 ### Not covered by these codes
 
 - **Arguments that do not match the tool's input schema** (wrong type, unknown field, value out of range) are rejected by the MCP SDK before the tool runs. That result is also `isError: true`, but its text starts with `MCP error -32602: Input validation error: Invalid arguments for tool <name>:` followed by the schema issues, not with a code from the table.
-- **`create_tasks_batch`** reports per-task failures inside a successful result (`failed[].error.code`), not as an error result.
+- **`create_tasks_batch`** reports per-task failures inside a successful result (`failed[].error.code`), not as an error result. The one exception is the write whose dates may be off ([above](#codes)).
 
 ## A task or project that does not exist
 

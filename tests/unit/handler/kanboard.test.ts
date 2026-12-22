@@ -989,12 +989,10 @@ describe("updateProject", () => {
     );
   });
 
-  it("ISO date forwarded unchanged to api-client (handler accepts any value)", async () => {
-    const { handler, callMock } = buildHandler([RAW_USER, true]);
-    const start = "2026-01-01T00:00:00.000Z";
-    await handler.updateProject({ project_id: 12, start_date: start });
-    const arg = callMock.mock.calls[1]?.[1] as Record<string, unknown> | undefined;
-    expect(arg?.["start_date"]).toBe(start);
+  it("an instant is sent as its day in Kanboard's timezone", async () => {
+    const { handler, callMock } = buildHandler([RAW_USER, "America/New_York", true]);
+    await handler.updateProject({ project_id: 12, start_date: "2026-01-01T00:00:00.000Z" });
+    expect(callMock).toHaveBeenLastCalledWith("updateProject", { project_id: 12, start_date: "2025-12-31" });
   });
 });
 

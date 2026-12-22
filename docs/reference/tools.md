@@ -22,14 +22,28 @@ This page lists every tool, its required inputs, the optional inputs you'll actu
 |------|--------|----------|-----------------|-------|
 | `list_projects` | read-only | — | `limit` (default 100 over HTTP; all over stdio), `offset` | The **active** projects in which the caller has a role, directly or through a group (Kanboard's `getMyProjects`; closed projects are not listed): `{ projects, total, limit, offset }`. Kanboard refuses `getMyProjects` to the application token: `FORBIDDEN` in app mode |
 | `get_project` | read-only | exactly one of `project_id`, `project_identifier`, `project_name` | — | `{ project }`. By identifier or name, a missing and an inaccessible project are both `NOT_FOUND`; by `project_id` with a personal token both are `FORBIDDEN` ([Errors](./errors.md#a-task-or-project-that-does-not-exist)) |
-| `create_project` | writing | `name` | `identifier`, `description`, `owner_id` | |
-| `update_project` | writing, destructive | `project_id` | `name`, `description`, `identifier`, `owner_id`, `start_date`, `end_date`, `email` | Partial update — only fields you pass are changed |
+| `create_project` | writing | `name` | `identifier`, `description`, `owner_id`, `start_date`, `end_date`, `email` | Dates: see [below](#project-dates) |
+| `update_project` | writing, destructive | `project_id` | `name`, `description`, `identifier`, `owner_id`, `start_date`, `end_date`, `email` | Partial update — only fields you pass are changed. Dates: see [below](#project-dates) |
 | `delete_project` | writing, destructive | `project_id`, `confirm: true` | — | Confirm-gated |
 | `add_project_user` | writing | `project_id`, `user_id` | `role` | `role` ∈ `project-manager`, `project-member` (default), `project-viewer` |
 | `remove_project_user` | writing, destructive | `project_id`, `user_id`, `confirm: true` | — | Confirm-gated |
 | `list_project_users` | read-only | `project_id` | `limit` (default 100 over HTTP; all over stdio), `offset` | `{ users: [{ user_id, username }], total, limit, offset }`; `username` holds Kanboard's display name (full name, or the login without one) |
 
 Project results never contain the project's public-access `token`, nor the `public_board` / feed URLs that embed it. `url` is `{ board, list }`, both absolute.
+
+### Project dates
+
+`start_date` and `end_date` of a project are days, without a time or a timezone. `get_project` and `list_projects` return them as `YYYY-MM-DD`, or `null`. `create_project` and `update_project` take:
+
+| Input | Stored |
+|-------|--------|
+| `"2026-11-30"` | That day |
+| `"2026-11-30T17:00"` | That day; the time is dropped |
+| `"2026-11-30T20:59:00Z"`, `"2026-11-30T21:59:00+01:00"`, `1796072340` (epoch seconds) | The day of that moment in [your Kanboard timezone](#task-dates): 1 December in Tokyo, 30 November in New York. The server asks for the timezone first (`getTimezone`, one more call) |
+| `null` | No date: `update_project` clears the field, `create_project` leaves it out. Epoch `0` means the same |
+
+- Anything else is a `VALIDATION_ERROR`, as for [task dates](#task-dates), and nothing is written.
+- Up to 0.4.1 `create_project` stored epoch seconds as text (`1795996800`). Such a date is returned as its UTC day (`2026-11-30`); any other text that is not a day is returned as `null`.
 
 ## Column Management (5 tools)
 
@@ -80,8 +94,9 @@ Project results never contain the project's public-access `token`, nor the `publ
 
 - **Your Kanboard timezone** is the one your Kanboard user has set, else the one of Kanboard's application settings (in app mode always the latter): the timezone in which Kanboard shows you its dates. It holds for every date without an offset, in all three tools.
 - A write with a date is sent as a JSON-RPC batch that starts with `getTimezone`: Kanboard reads the dates of a lone call, and of the first item of a batch, in the application's timezone, whatever the user has set. An exact moment costs one more round trip: the server asks for the timezone before (`getTimezone`), to convert it. A write without a date, or one that only clears dates, is sent without `getTimezone`.
-- Dates are stored to the minute; seconds are dropped. In the hour that is repeated when clocks go back, the local time stands for two moments, and Kanboard stores one of them (the first, with 1.2.59), so an exact moment in that hour can be an hour off.
-- Anything else is a `VALIDATION_ERROR`, and nothing is written, in `create_tasks_batch` none of the tasks: another format, a day or time that does not exist (`2026-02-30`, `25:00`), a date before 1970 or an epoch in milliseconds.
+- Dates are stored to the minute; seconds are dropped. In the hour that is repeated when clocks go back, the local time stands for two moments, and Kanboard stores one of them (the first, with 1.2.59; the second, with 1.2.50), so an exact moment in that hour can be an hour off.
+- A local time in the hour that is skipped when clocks go forward is not refused, although no clock shows it: Kanboard 1.2.50 stores it one hour later (`2027-03-28 02:30` in Europe/Berlin becomes 03:30). An exact moment never falls into that hour.
+- Anything else is a `VALIDATION_ERROR`, and nothing is written, in `create_tasks_batch` none of the tasks: another format, a day that is not in the calendar or a time that is not on the clock (`2026-02-30`, `25:00`), a date before 1970 or an epoch in milliseconds.
 
 ### `search_tasks`
 

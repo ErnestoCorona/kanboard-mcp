@@ -5,7 +5,8 @@
  * Zod schemas live in `src/schemas/` (Batch A.2).
  *
  * Date fields are ISO 8601 strings after normalization (epoch → ISO
- * conversion happens in the schema layer, not here).
+ * conversion happens in the schema layer, not here). Those of a project are
+ * days, `YYYY-MM-DD`.
  *
  * Nullable FK fields (category_id, swimlane_id, owner_id, etc.) are
  * `number | null` — the "0" / "" Kanboard sentinel is coerced to null
@@ -74,14 +75,15 @@ export type BatchResult<T> =
   | { ok: false; index: number; error: { code: number; message: string } };
 
 // ---------------------------------------------------------------------------
-// Task dates (input)
+// Dates (input)
 // ---------------------------------------------------------------------------
 
 /**
- * A task date as the tools take it: an ISO 8601 string, epoch seconds, or
- * `null` for no date. The handler turns it into what Kanboard's API takes.
+ * A date of a task or a project as the tools take it: an ISO 8601 string, epoch
+ * seconds, or `null` for no date. The handler turns it into what Kanboard's API
+ * takes.
  */
-export type TaskDateInput = string | number | null;
+export type DateInput = string | number | null;
 
 // ---------------------------------------------------------------------------
 // Batch create tasks types
@@ -99,12 +101,12 @@ export interface BatchCreateTasksItem {
   category_id?: number | undefined;
   swimlane_id?: number | undefined;
   color_id?: string | undefined;
-  date_due?: TaskDateInput | undefined;
+  date_due?: DateInput | undefined;
   score?: number | undefined;
   priority?: number | undefined;
   reference?: string | undefined;
   tags?: string[] | undefined;
-  date_started?: TaskDateInput | undefined;
+  date_started?: DateInput | undefined;
   creator_id?: number | undefined;
 }
 
@@ -162,7 +164,9 @@ export interface Project {
   owner_id: number | null;
   default_swimlane: string;
   show_default_swimlane: boolean;
+  /** `YYYY-MM-DD` or null: a day, without a time or a timezone. */
   start_date: string | null;
+  /** `YYYY-MM-DD` or null: a day, without a time or a timezone. */
   end_date: string | null;
   /** Board and list URLs: absolute once returned by the handler. */
   url: ProjectUrl;

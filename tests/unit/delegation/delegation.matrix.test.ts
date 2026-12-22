@@ -369,6 +369,20 @@ describe("the visible projects (S29)", () => {
 
     expect(ids(await h.callTool(FOR_ANNA, "list_projects"), "projects")).toEqual([P1]);
   });
+
+  it("the dates of a project are days, also what earlier versions stored as epoch seconds", async () => {
+    const stored = { start_date: "2026-11-30", end_date: "1795996800" };
+    h.fake.rewrite = (call, result) => {
+      if (call.method === "getMyProjects") return (result as object[]).map((row) => ({ ...row, ...stored }));
+      return call.method.startsWith("getProjectBy") ? { ...(result as object), ...stored } : result;
+    };
+    const project = { id: P1, start_date: "2026-11-30", end_date: "2026-11-30" };
+
+    expect((await h.callTool(FOR_ANNA, "list_projects")).structured).toMatchObject({ projects: [project] });
+    for (const by of [{ project_id: P1 }, { project_identifier: "ALPHA" }, { project_name: ALPHA_NAME }]) {
+      expect((await h.callTool(FOR_ANNA, "get_project", by)).structured).toMatchObject({ project });
+    }
+  });
 });
 
 // ---------------------------------------------------------------------------

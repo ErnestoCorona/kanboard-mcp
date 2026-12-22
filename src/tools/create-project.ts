@@ -7,7 +7,7 @@
  */
 
 import { z } from "zod";
-import { isoToEpoch } from "../schemas/dates.js";
+import { PROJECT_DATE_FORMATS } from "../schemas/dates.js";
 import type { KanboardHandler } from "../handler/kanboard.js";
 import type { Resolvers } from "../handler/resolvers.js";
 
@@ -30,13 +30,13 @@ export const CreateProjectInput = z
       .optional()
       .describe("Optional numeric user id of the project owner."),
     start_date: z
-      .union([z.string(), z.number().int()])
+      .union([z.string(), z.number().int(), z.null()])
       .optional()
-      .describe("Optional start date as ISO 8601 string or Unix epoch seconds (integer)."),
+      .describe(`Optional start date. ${PROJECT_DATE_FORMATS} null: no date.`),
     end_date: z
-      .union([z.string(), z.number().int()])
+      .union([z.string(), z.number().int(), z.null()])
       .optional()
-      .describe("Optional end date as ISO 8601 string or Unix epoch seconds (integer)."),
+      .describe(`Optional end date. ${PROJECT_DATE_FORMATS} null: no date.`),
     email: z.string().email().optional().describe("Optional project notification email address."),
   })
   .strict();
@@ -70,7 +70,7 @@ export const createProjectTool = {
   description:
     "Create a new Kanboard project. Requires a name (1–255 chars). " +
     "Optionally provide a description, short identifier, owner user id, " +
-    "start_date / end_date (ISO 8601 string or epoch seconds), and email. " +
+    "start_date / end_date (days, YYYY-MM-DD), and email. " +
     "After creating, adjust the board with create_column / create_swimlane, add members with add_project_user, and edit attributes with update_project. " +
     "Returns { project_id } on success.",
   inputSchema: CreateProjectInput,
@@ -81,14 +81,8 @@ export const createProjectTool = {
     if (input.description !== undefined) handlerInput.description = input.description;
     if (input.identifier !== undefined) handlerInput.identifier = input.identifier;
     if (input.owner_id !== undefined) handlerInput.owner_id = input.owner_id;
-    if (input.start_date !== undefined) {
-      const epoch = isoToEpoch(input.start_date, "start_date");
-      if (epoch !== null) handlerInput.start_date = epoch;
-    }
-    if (input.end_date !== undefined) {
-      const epoch = isoToEpoch(input.end_date, "end_date");
-      if (epoch !== null) handlerInput.end_date = epoch;
-    }
+    if (input.start_date !== undefined) handlerInput.start_date = input.start_date;
+    if (input.end_date !== undefined) handlerInput.end_date = input.end_date;
     if (input.email !== undefined) handlerInput.email = input.email;
 
     const projectId = await deps.handler.createProject(handlerInput);

@@ -6,7 +6,7 @@
  *
  * Cases covered (9):
  * 1. happy path: project_id + name only → returns { ok: true, project_id }
- * 2. happy path: all fields forwarded; ISO dates converted to epoch
+ * 2. happy path: all fields forwarded, dates as given (the handler converts them)
  * 3. .strict() rejects unknown fields
  * 4. project_id ≤ 0 rejected
  * 5. .refine() rejects when ONLY project_id provided → ValidationError
@@ -71,7 +71,7 @@ describe("update_project — happy path", () => {
     expect(result.content[0].text).toContain("12");
   });
 
-  it("2. forwards all fields; ISO dates converted to epoch integers", async () => {
+  it("2. forwards all fields; dates as given", async () => {
     const { deps, updateProjectMock } = buildDeps();
 
     await updateProjectTool.handler(
@@ -82,7 +82,7 @@ describe("update_project — happy path", () => {
         identifier: "UPD",
         owner_id: 3,
         start_date: "2026-01-01T00:00:00.000Z",
-        end_date: "2026-12-31T23:59:59.000Z",
+        end_date: null,
         email: "project@example.com",
       },
       deps,
@@ -94,8 +94,8 @@ describe("update_project — happy path", () => {
     expect(callArg["description"]).toBe("A description");
     expect(callArg["identifier"]).toBe("UPD");
     expect(callArg["owner_id"]).toBe(3);
-    expect(typeof callArg["start_date"]).toBe("number");
-    expect(typeof callArg["end_date"]).toBe("number");
+    expect(callArg["start_date"]).toBe("2026-01-01T00:00:00.000Z");
+    expect(callArg["end_date"]).toBeNull();
     expect(callArg["email"]).toBe("project@example.com");
   });
 

@@ -10,7 +10,7 @@
 
 import { z } from "zod";
 import { ValidationError } from "../shared/errors.js";
-import { isoToEpoch } from "../schemas/dates.js";
+import { PROJECT_DATE_FORMATS } from "../schemas/dates.js";
 import type { KanboardHandler } from "../handler/kanboard.js";
 import type { Resolvers } from "../handler/resolvers.js";
 
@@ -46,11 +46,11 @@ export const UpdateProjectInput = z
     start_date: z
       .union([z.string(), z.number().int(), z.null()])
       .optional()
-      .describe("New start date as ISO 8601 string, Unix epoch seconds (integer), or null to clear."),
+      .describe(`New start date. ${PROJECT_DATE_FORMATS} null clears it.`),
     end_date: z
       .union([z.string(), z.number().int(), z.null()])
       .optional()
-      .describe("New end date as ISO 8601 string, Unix epoch seconds (integer), or null to clear."),
+      .describe(`New end date. ${PROJECT_DATE_FORMATS} null clears it.`),
     email: z.string().email().optional().describe("New project notification email address."),
   })
   .strict();
@@ -117,8 +117,8 @@ export const updateProjectTool = {
       description: input.description,
       identifier: input.identifier,
       owner_id: input.owner_id,
-      start_date: isoToEpoch(input.start_date, "start_date") ?? undefined,
-      end_date: isoToEpoch(input.end_date, "end_date") ?? undefined,
+      start_date: input.start_date,
+      end_date: input.end_date,
       email: input.email,
     });
 
