@@ -115,6 +115,7 @@ describe("list_tags", () => {
 
     expect(description).toContain("{ tags, total, limit, offset }");
     expect(description).toContain("search_tasks query tag:<name>");
+    expect(description).toContain('tag:"in progress"');
     expect(description).toMatch(/tags in update_task \(replaces the existing ones\)/);
     expect(description).toMatch(/global tags are not listed/);
   });

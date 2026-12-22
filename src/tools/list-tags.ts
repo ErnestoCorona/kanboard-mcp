@@ -69,7 +69,8 @@ export const listTagsTool = {
     "Requires project_id or project_identifier (stdio: or a .kanboard.yaml in your project root). " +
     "Returns { tags, total, limit, offset } (limit 1-100; default 100 over HTTP, all over stdio) " +
     "of tag objects with id, name, project_id, and color_id (null without a color). " +
-    "Filter tasks by a tag with the search_tasks query tag:<name>; set the tags of a task with tags in update_task " +
+    "Filter tasks by a tag with the search_tasks query tag:<name>, in quotes when the name has spaces (tag:\"in progress\"); " +
+    "set the tags of a task with tags in update_task " +
     "(replaces the existing ones). Kanboard's global tags are not listed.",
   inputSchema: ListTagsInput,
   handler: async (raw: unknown, deps: ToolDeps): Promise<ListTagsResult> => {
