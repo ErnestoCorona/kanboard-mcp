@@ -34,7 +34,7 @@
 
 import { resolveKanboardYaml } from "../config/kanboard-yaml.js";
 import type { KanboardYamlConfig } from "../config/kanboard-yaml.js";
-import { ConfigError, NotFoundError, ProjectContextError } from "../shared/errors.js";
+import { AuthError, ConfigError, NotFoundError, ProjectContextError } from "../shared/errors.js";
 import type { KanboardHandler } from "../handler/kanboard.js";
 import type { Project } from "../shared/types.js";
 import { resolve } from "node:path";
@@ -108,13 +108,15 @@ export function _clearProjectContextCache(): void {
 }
 
 /**
- * Cache a resolution under `key`, unless it fails: Kanboard may answer the next
- * time. Callers that come while it is in flight share it either way.
+ * Cache a resolution under `key`, unless it fails for a reason that can pass:
+ * Kanboard may answer the next time. A 401 cannot, and each try counts as a
+ * failed login. Callers that come while it is in flight share it either way.
  */
 function remember(key: string, promise: Promise<ResolvedProjectContext>): Promise<ResolvedProjectContext> {
   _cache.set(key, promise);
-  void promise.catch(() => {
-    if (_cache.get(key) === promise) _cache.delete(key);
+  void promise.catch((err: unknown) => {
+    const refused = AuthError.is(err) && err.code === 401;
+    if (!refused && _cache.get(key) === promise) _cache.delete(key);
   });
   return promise;
 }

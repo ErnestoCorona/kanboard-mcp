@@ -9,8 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **One failed answer of Kanboard no longer blocks a project until the server is restarted** (stdio). When the lookup of a project failed once, for example with `Server returned non-JSON response`, that error was cached with the project, and every tool that needs the project (`create_task`, `list_columns`, `list_project_users` and others) repeated it although Kanboard answered again. Failures are not cached any more.
-- **`create_comment`, `list_my_tasks` and the other tools that need the caller's id recover in the same way** when Kanboard was not reachable at the start of the server. Refused credentials (HTTP 401) are still asked for only once, because Kanboard counts every try as a failed login.
+- **One failed answer of Kanboard no longer blocks a project until the server is restarted** (stdio). When the lookup of a project failed once, for example with `Server returned non-JSON response`, that error was cached with the project, and every tool that needs the project (`create_task`, `list_columns`, `list_project_users` and others) repeated it although Kanboard answered again. Such failures are not cached any more.
+- **`create_comment`, `list_my_tasks` and the other tools that need the caller's id recover in the same way** when Kanboard was not reachable at the start of the server. Refused credentials (HTTP 401) stay cached in both cases, because Kanboard counts every try as a failed login.
 
 ## [0.5.0] — 2026-12-22
 
