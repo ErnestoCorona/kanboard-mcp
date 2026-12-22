@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] — 2026-12-22
+
 ### Added
 
 - **`list_tags`** — the tags defined in a project: `{ tags, total, limit, offset }` with `id`, `name`, `project_id` and `color_id` (`null` without a color). Input, paging, errors and delegated mode are those of `list_categories`; Kanboard's global tags are not listed. Read-only, so it is also registered with `--read-only`: 42 tools, 14 of them read tools. Tasks are filtered by a tag with the `search_tasks` query `tag:<name>` and tagged with `tags` in `update_task`, as before.
@@ -323,6 +325,7 @@ SDD change: `mcp-kanboard-v0.3.0-public-ready` (engram topic family `sdd/mcp-kan
 - Integration tests against a live Kanboard instance have not been executed; OQ-01 (JSON-RPC batch support) is verified by harness but pending real-instance confirmation.
 - 7 backlog items deferred to v0.2 — see `v0.2-backlog.md`.
 
+[0.5.0]: https://github.com/ErnestoCorona/kanboard-mcp/releases/tag/v0.5.0
 [0.4.1]: https://github.com/ErnestoCorona/kanboard-mcp/releases/tag/v0.4.1
 [0.4.0]: https://github.com/ErnestoCorona/kanboard-mcp/releases/tag/v0.4.0
 [0.3.1]: https://github.com/ErnestoCorona/kanboard-mcp/releases/tag/v0.3.1
