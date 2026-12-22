@@ -213,7 +213,7 @@ describe("a delegated request that is admitted", () => {
     const names = (text: string): string[] =>
       (JSON.parse(text) as { result: { tools: { name: string }[] } }).result.tools.map((tool) => tool.name).sort();
 
-    expect(READ_TOOLS).toHaveLength(13);
+    expect(READ_TOOLS).toHaveLength(14);
     expect(names(delegated.text)).toEqual(READ_TOOLS);
     // The same server, a personal token: the write tools are there as before.
     expect(names(personal.text)).toContain("create_task");

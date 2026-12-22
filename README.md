@@ -48,7 +48,7 @@ The same flow works for every kind of board work — pulling overdue tasks, open
 
 - **Typed tools** across 9 groups — full CRUD on projects, columns, swimlanes, tasks, subtasks, comments, attachments, and members. No half-supported entities, no read-only stubs. Every tool declares MCP annotations (read-only, destructive, idempotent), so clients can tell reads from writes before they call.
 - **Local or shared** — stdio for your own editor, or `--transport http` for one shared server where every request brings its own Kanboard credentials and nothing is shared between requests. See [Run as a shared HTTP server](#run-as-a-shared-http-server).
-- **Read-only mode** — `--read-only` registers only the 13 read tools, for an assistant that must never write.
+- **Read-only mode** — `--read-only` registers only the 14 read tools, for an assistant that must never write.
 - **Delegated mode** — an assistant reads Kanboard for people who never give it a token, through one ordinary service account; each person sees only the projects they share with it, never more than in Kanboard. See [Delegated identity](./docs/explanation/delegated-identity.md).
 - **Read tools built for assistants** — `search_tasks` (Kanboard's search syntax), `list_comments`, names next to every id, tags, counters and absolute URLs in every task result, paging with `total` on every list.
 - **JSON-RPC 2.0 batching** — create up to 100 tasks in one HTTP round-trip. Turn an email, a meeting transcript, or a doc into a sprint backlog in seconds.
@@ -255,7 +255,7 @@ You can still override per call by passing `project_id` explicitly. The file is 
 
 ## Tool catalog
 
-**41 tools, by group: 13 read, 28 write.** The complete, current list — with inputs and whether each tool reads or writes — is in the [Tools reference](./docs/reference/tools.md). Each one ships with a strict Zod schema for inputs and outputs — inputs are validated before any HTTP request; outputs are parsed into a stable, type-safe contract regardless of Kanboard's per-version response shape.
+**42 tools, by group: 14 read, 28 write.** The complete, current list — with inputs and whether each tool reads or writes — is in the [Tools reference](./docs/reference/tools.md). Each one ships with a strict Zod schema for inputs and outputs — inputs are validated before any HTTP request; outputs are parsed into a stable, type-safe contract regardless of Kanboard's per-version response shape.
 
 ### Project Management (8 tools)
 
@@ -337,11 +337,12 @@ You can still override per call by passing `project_id` explicitly. The file is 
 | `attach_file_to_task` | Attach a file by path or base64, 5 MB cap | *"Attach this design.png to #1234"* |
 | `delete_task_file` | Remove an attachment (requires confirmation) | *"Delete the old spec.pdf from #1234"* |
 
-### Lookups (1 tool)
+### Lookups (2 tools)
 
 | Tool | Description | Example Usage |
 |------|-------------|---------------|
 | `list_categories` | List task categories defined in a project | *"Show me all task categories"* |
+| `list_tags` | List the tags defined in a project | *"Which tags does the Mobile project use?"* |
 
 > **Destructive tools** (`delete_*`, `remove_project_user`) require an explicit `confirm: true` flag in the input. Without it, the tool refuses and returns a structured error — your agent can't accidentally wipe a project on a typo.
 

@@ -67,6 +67,7 @@ import { listOverdueTasksTool } from "./list-overdue-tasks.js";
 import { listProjectsTool } from "./list-projects.js";
 import { listSubtasksTool } from "./list-subtasks.js";
 import { listSwimlanesTool } from "./list-swimlanes.js";
+import { listTagsTool } from "./list-tags.js";
 import { listTasksTool } from "./list-tasks.js";
 import { listProjectUsersTool } from "./list-project-users.js";
 import { moveColumnTool } from "./move-column.js";
@@ -113,6 +114,7 @@ export { listOverdueTasksTool } from "./list-overdue-tasks.js";
 export { listProjectsTool } from "./list-projects.js";
 export { listSubtasksTool } from "./list-subtasks.js";
 export { listSwimlanesTool } from "./list-swimlanes.js";
+export { listTagsTool } from "./list-tags.js";
 export { listTasksTool } from "./list-tasks.js";
 export { listProjectUsersTool } from "./list-project-users.js";
 export { moveColumnTool } from "./move-column.js";
@@ -209,7 +211,7 @@ export interface ToolDef {
 // ---------------------------------------------------------------------------
 
 /**
- * All 41 Kanboard MCP tools in alphabetical order.
+ * All 42 Kanboard MCP tools in alphabetical order.
  *
  * Order is fixed so that any slice/comparison in tests and transports is
  * deterministic across environments.
@@ -242,6 +244,7 @@ export const allTools: readonly ToolDef[] = [
   listProjectsTool,
   listSubtasksTool,
   listSwimlanesTool,
+  listTagsTool,
   listTasksTool,
   listProjectUsersTool,
   moveColumnTool,

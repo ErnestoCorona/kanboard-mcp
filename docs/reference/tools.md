@@ -1,6 +1,6 @@
 # Tools reference
 
-Kanboard MCP exposes **41 tools across 9 groups**: 13 read-only, 28 writing. Over HTTP 40 are registered (`attach_file_to_task` is not); with `--read-only`, and always in [delegated mode](#delegated-mode), the 13 read tools. Every tool input is validated by a strict Zod schema before any HTTP call. Every output is parsed and reshaped into a stable, type-safe contract — Kanboard's per-version response shape variations are absorbed at the boundary.
+Kanboard MCP exposes **42 tools across 9 groups**: 14 read-only, 28 writing. Over HTTP 41 are registered (`attach_file_to_task` is not); with `--read-only`, and always in [delegated mode](#delegated-mode), the 14 read tools. Every tool input is validated by a strict Zod schema before any HTTP call. Every output is parsed and reshaped into a stable, type-safe contract — Kanboard's per-version response shape variations are absorbed at the boundary.
 
 This page lists every tool, its required inputs, the optional inputs you'll actually use, and any special semantics. For the canonical schema (every optional field, every refinement), see `src/tools/<tool-name>.ts` — those files are the source of truth.
 
@@ -157,21 +157,22 @@ Kanboard filters comments by your application role: an `app-user` sees only comm
 | `attach_file_to_task` | writing | `task_id`, `filename`, exactly one of `file_path` (string) or `content_base64` (string) | — | 5 MB hard cap, enforced at the schema layer before any read or upload. Not registered over HTTP (it reads the server's disk) |
 | `delete_task_file` | writing, destructive | `file_id`, `confirm: true` | — | Confirm-gated |
 
-## Lookups (1 tool)
+## Lookups (2 tools)
 
 | Tool | Access | Required | Common optional | Notes |
 |------|--------|----------|-----------------|-------|
 | `list_categories` | read-only | `project_id` | `limit` (default 100 over HTTP; all over stdio), `offset` | `{ categories, total, limit, offset }` |
+| `list_tags` | read-only | `project_id` | `limit` (default 100 over HTTP; all over stdio), `offset` | `{ tags: [{ id, name, project_id, color_id }], total, limit, offset }`; `color_id` is `null` for a tag without a color. The tags defined in the project; Kanboard's global tags are not listed. Filter with the [`search_tasks`](#search_tasks) query `tag:<name>`; set with `tags` in `update_task`, which replaces the task's tags (`[]` removes all) |
 
 ## Delegated mode
 
-Over HTTP, a listed service account may read on behalf of a person ([Delegated mode reference](./delegated-mode.md)). Such a request has the 13 read tools only. Each answers only about the active projects that the service account and the person share; something outside them answers `NOT_FOUND: Task <id> not found.` or `NOT_FOUND: Project not found.`, exactly like something that does not exist. A person who shares no project gets `FORBIDDEN` on every call. `total`, paging and `all_projects` count visible projects only.
+Over HTTP, a listed service account may read on behalf of a person ([Delegated mode reference](./delegated-mode.md)). Such a request has the 14 read tools only. Each answers only about the active projects that the service account and the person share; something outside them answers `NOT_FOUND: Task <id> not found.` or `NOT_FOUND: Project not found.`, exactly like something that does not exist. A person who shares no project gets `FORBIDDEN` on every call. `total`, paging and `all_projects` count visible projects only.
 
 | Tool | What changes |
 |------|--------------|
 | `list_projects` | Only the visible projects |
 | `get_project` | A project outside the visible ones is `NOT_FOUND: Project not found.`, by id, identifier or name |
-| `list_columns`, `list_swimlanes`, `list_categories`, `list_project_users` | The project must be visible |
+| `list_columns`, `list_swimlanes`, `list_categories`, `list_tags`, `list_project_users` | The project must be visible |
 | `list_tasks` | The project must be visible |
 | `search_tasks` | The project must be visible; `all_projects` searches the visible projects (at most `KANBOARD_MCP_ALL_PROJECTS_MAX`, default 50); `assigned_to_me` uses the person's id; `me` in the query is refused (`VALIDATION_ERROR`) |
 | `list_my_tasks` | The person's open tasks: `status:open assignee:<person id>`, in the given project (it must be visible) or, without a project, in every visible project (at most `KANBOARD_MCP_ALL_PROJECTS_MAX`) |
@@ -237,7 +238,7 @@ Example: `list_tasks` over 250 tasks of one project = 3 + 250 items, 1 batch; ov
 | `list_overdue_tasks` | (project check) + the overdue call + 1 batch (`searchTasks` by ids per project, `getTaskTags` per task, `getProjectUsers` when needed) |
 | `search_tasks` | project check + `searchTasks` + 1 batch; `getMe` once per handler with `assigned_to_me`. `all_projects`: `getMyProjects` + 1 batch of `searchTasks` (one per project, at most `KANBOARD_MCP_ALL_PROJECTS_MAX` over HTTP, 20 over stdio) + 1 batch |
 | `list_comments`, `list_projects`, `get_project`, `list_subtasks` | 1 |
-| `list_columns`, `list_categories`, `list_swimlanes`, `list_project_users` | project check + 1 |
+| `list_columns`, `list_categories`, `list_tags`, `list_swimlanes`, `list_project_users` | project check + 1 |
 
 `getProjectUsers` is needed for a project when a task of the page has a creator who is not an assignee of the result.
 

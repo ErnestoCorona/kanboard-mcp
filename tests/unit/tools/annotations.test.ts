@@ -52,6 +52,7 @@ const EXPECTED: Readonly<Record<string, PinnedAnnotations>> = {
   list_projects: { title: "List projects", readOnlyHint: true, openWorldHint: false },
   list_subtasks: { title: "List subtasks", readOnlyHint: true, openWorldHint: false },
   list_swimlanes: { title: "List swimlanes", readOnlyHint: true, openWorldHint: false },
+  list_tags: { title: "List tags", readOnlyHint: true, openWorldHint: false },
   list_tasks: { title: "List tasks", readOnlyHint: true, openWorldHint: false },
   search_tasks: { title: "Search tasks", readOnlyHint: true, openWorldHint: false },
 
@@ -151,7 +152,7 @@ describe("registerTools — title and annotations", () => {
 
     registerTools(server as never, mockDeps);
 
-    expect(server.registerTool).toHaveBeenCalledTimes(41);
+    expect(server.registerTool).toHaveBeenCalledTimes(42);
     for (const call of server.registerTool.mock.calls) {
       const name = call[0] as string;
       const config = call[1] as { title?: string; annotations?: unknown };
@@ -171,7 +172,7 @@ describe("registerTools — title and annotations", () => {
 
     try {
       const { tools } = await client.listTools();
-      expect(tools).toHaveLength(41);
+      expect(tools).toHaveLength(42);
       for (const tool of tools) {
         expect(tool.title, `${tool.name}: title`).toBe(pinned(tool.name).title);
         expect(tool.annotations, `${tool.name}: annotations`).toEqual(pinned(tool.name));

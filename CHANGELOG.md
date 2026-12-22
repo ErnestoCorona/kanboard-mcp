@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`list_tags`** — the tags defined in a project: `{ tags, total, limit, offset }` with `id`, `name`, `project_id` and `color_id` (`null` without a color). Input, paging, errors and delegated mode are those of `list_categories`; Kanboard's global tags are not listed. Read-only, so it is also registered with `--read-only`: 42 tools, 14 of them read tools. Tasks are filtered by a tag with the `search_tasks` query `tag:<name>` and tagged with `tags` in `update_task`, as before.
+
 ### Fixed
 
 - **`date_due` and `date_started` of `create_task`, `create_tasks_batch` and `update_task` are stored** (GitHub issue #9). They were sent as epoch seconds, which Kanboard 1.2.x refuses for a task (`updateTask failed (Kanboard returned false …)`), so no task with a date could be written. They are now sent in Kanboard's own format. A date without an offset is local time, and one without a time is midnight, in the timezone of the Kanboard user, else of the application: the one Kanboard shows its dates in. Because Kanboard reads the dates of a lone call in the application's timezone and only those of later batch items in the user's, a write with a date goes in one batch that starts with `getTimezone`. A date with `Z` or an offset, and epoch seconds, are an exact moment: for these the server also asks for the timezone before the write, to convert them. Calls without a date, or that only clear dates, are sent without `getTimezone`. Limits: seconds are dropped, and in the hour that is repeated when clocks go back an exact moment can be stored an hour off ([Task dates](./docs/reference/tools.md#task-dates)).

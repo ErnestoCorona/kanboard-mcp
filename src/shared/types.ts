@@ -341,6 +341,18 @@ export interface Category {
 }
 
 /**
+ * Kanboard Tag entity: a tag defined in a project. The tags of a task are plain
+ * names ({@link Task.tags}).
+ */
+export interface Tag {
+  id: number;
+  project_id: number;
+  name: string;
+  /** `null` when the tag has no color. */
+  color_id: string | null;
+}
+
+/**
  * Kanboard Swimlane entity.
  */
 export interface Swimlane {

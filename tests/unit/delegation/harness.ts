@@ -286,6 +286,7 @@ export const DELEGATED_WIRE_METHODS = [
   "getProjectByName",
   "getProjectUserRole",
   "getProjectUsers",
+  "getTagsByProject",
   "getTask",
   "getTaskTags",
   "searchTasks",

@@ -3,17 +3,17 @@
  *
  * Strategy:
  * - `allTools` structural assertions (length, names, required fields).
- * - `registerTools` mock-server assertions (registerTool called 41×, correct names).
+ * - `registerTools` mock-server assertions (registerTool called 42×, correct names).
  * - No real McpServer or KanboardHandler constructed — fully mocked.
  *
  * Cases covered:
- * 1. allTools has exactly 41 entries.
- * 2. All 41 expected tool names are present.
+ * 1. allTools has exactly 42 entries.
+ * 2. All 42 expected tool names are present.
  * 3. Each tool has name, description, inputSchema, and handler defined.
- * 4. registerTools calls server.registerTool exactly 41 times.
+ * 4. registerTools calls server.registerTool exactly 42 times.
  * 5. registerTools registers each tool by its correct name.
  * 6. The registered callback delegates to the tool handler with (args, deps).
- * 7. Registration options: default and explicit defaults register all 41;
+ * 7. Registration options: default and explicit defaults register all 42;
  *    `localFiles: false` drops the local-file tools (S13); `readOnly: true`
  *    keeps only the read-only tools (S14).
  * 8. Tool errors come back as `isError` results with the stable codes of S22,
@@ -73,6 +73,7 @@ const EXPECTED_NAMES = [
   "list_projects",
   "list_subtasks",
   "list_swimlanes",
+  "list_tags",
   "list_tasks",
   "list_project_users",
   "move_column",
@@ -103,11 +104,11 @@ const mockDeps: ToolDeps = {
 // ---------------------------------------------------------------------------
 
 describe("allTools — structure", () => {
-  it("has exactly 41 tools", () => {
-    expect(allTools).toHaveLength(41);
+  it("has exactly 42 tools", () => {
+    expect(allTools).toHaveLength(42);
   });
 
-  it("contains all 41 expected tool names", () => {
+  it("contains all 42 expected tool names", () => {
     const names = allTools.map((t) => t.name);
     expect(names).toEqual(expect.arrayContaining([...EXPECTED_NAMES]));
   });
@@ -172,12 +173,12 @@ describe("inputSchema — ZodObject regression guard", () => {
 // ---------------------------------------------------------------------------
 
 describe("registerTools — server registration", () => {
-  it("calls server.registerTool exactly 41 times", () => {
+  it("calls server.registerTool exactly 42 times", () => {
     const server = buildMockServer();
 
     registerTools(server as never, mockDeps);
 
-    expect(server.registerTool).toHaveBeenCalledTimes(41);
+    expect(server.registerTool).toHaveBeenCalledTimes(42);
   });
 
   it("registers each tool by its correct name (first arg)", () => {
@@ -190,7 +191,7 @@ describe("registerTools — server registration", () => {
     );
 
     expect(registeredNames).toEqual(expect.arrayContaining([...EXPECTED_NAMES]));
-    expect(registeredNames).toHaveLength(41);
+    expect(registeredNames).toHaveLength(42);
   });
 
   it("passes description and inputSchema in the config object (second arg)", () => {
@@ -299,6 +300,7 @@ const READ_ONLY_NAMES = [
   "list_projects",
   "list_subtasks",
   "list_swimlanes",
+  "list_tags",
   "list_tasks",
   "search_tasks",
 ];
@@ -308,7 +310,7 @@ const READ_ONLY_NAMES = [
 // ---------------------------------------------------------------------------
 
 describe("registerTools — options", () => {
-  it("without options registers all 41 tools, attach_file_to_task included", () => {
+  it("without options registers all 42 tools, attach_file_to_task included", () => {
     const server = buildMockServer();
 
     registerTools(server as never, mockDeps);
@@ -317,7 +319,7 @@ describe("registerTools — options", () => {
     expect(registeredNames(server)).toContain("attach_file_to_task");
   });
 
-  it("explicit defaults { localFiles: true, readOnly: false } register all 41 tools", () => {
+  it("explicit defaults { localFiles: true, readOnly: false } register all 42 tools", () => {
     const server = buildMockServer();
 
     registerTools(server as never, mockDeps, { localFiles: true, readOnly: false });
@@ -325,14 +327,14 @@ describe("registerTools — options", () => {
     expect(registeredNames(server).sort()).toEqual([...EXPECTED_NAMES].sort());
   });
 
-  it("localFiles: false skips every local-file tool (attach_file_to_task) and keeps the other 40", () => {
+  it("localFiles: false skips every local-file tool (attach_file_to_task) and keeps the other 41", () => {
     const server = buildMockServer();
 
     registerTools(server as never, mockDeps, { localFiles: false });
 
     const expected = EXPECTED_NAMES.filter((n) => n !== "attach_file_to_task").sort();
     expect(registeredNames(server).sort()).toEqual(expected);
-    expect(registeredNames(server)).toHaveLength(40);
+    expect(registeredNames(server)).toHaveLength(41);
   });
 
   it("readOnly: true registers exactly the tools whose readOnlyHint is true", () => {
@@ -343,7 +345,7 @@ describe("registerTools — options", () => {
     expect(registeredNames(server).sort()).toEqual(READ_ONLY_NAMES);
   });
 
-  it("readOnly: true with localFiles: false registers the same 13 read-only tools", () => {
+  it("readOnly: true with localFiles: false registers the same 14 read-only tools", () => {
     const server = buildMockServer();
 
     registerTools(server as never, mockDeps, { readOnly: true, localFiles: false });

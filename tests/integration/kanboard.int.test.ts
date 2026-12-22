@@ -486,6 +486,16 @@ describe("lookups", () => {
   );
 
   it(
+    "get_tags_by_project for test project returns tags of that project only",
+    async () => {
+      const tags = await handler.getTagsByProject(projectId);
+      // May be empty — no tags required in sandbox.
+      expect(tags.every((tag) => tag.project_id === projectId)).toBe(true);
+    },
+    30_000,
+  );
+
+  it(
     "get_version returns a non-empty string",
     async () => {
       const version = await handler.getVersion();

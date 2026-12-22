@@ -175,6 +175,7 @@ const MATRIX: Record<string, Row> = {
   list_projects: { own: [{ args: {}, shows: ALPHA_NAME }], foreign: [], roundTrips: 1 },
   list_subtasks: taskRow("step of 101 ALPHA-OPEN", 1),
   list_swimlanes: projectRow("Swimlane of Alpha ALPHA-OPEN", 2),
+  list_tags: projectRow("Tag of Alpha ALPHA-OPEN", 2),
   list_tasks: {
     ...projectRow("task 101 ALPHA-OPEN", 3),
     own: [
@@ -726,6 +727,7 @@ describe("a row of another project fails the call (design section 5)", () => {
     ["search_tasks", "searchTasks", { project_id: P1, query: "status:open" }],
     ["list_columns", "getColumns", { project_id: P1 }],
     ["list_categories", "getAllCategories", { project_id: P1 }],
+    ["list_tags", "getTagsByProject", { project_id: P1 }],
     ["list_swimlanes", "getActiveSwimlanes", { project_id: P1 }],
     ["list_overdue_tasks", "getOverdueTasksByProject", { scope: "project", project_id: P1 }],
     ["list_overdue_tasks", "getOverdueTasksByProject", { scope: "all" }],

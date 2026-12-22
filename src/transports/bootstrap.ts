@@ -52,7 +52,7 @@ export const SERVER_NAME = "kanboard-mcp";
  * logger/parsedEnv (for the startup banner and process lifecycle).
  */
 export interface BootstrapResult {
-  /** Configured MCP server with all 39 tools registered. Ready to connect. */
+  /** Configured MCP server with the Kanboard tools registered. Ready to connect. */
   server: McpServer;
   /**
    * Handler layer bundle: apiClient + handler + resolvers.
@@ -109,7 +109,7 @@ export function buildMcpServer(
 
 /**
  * Load configuration, build the handler bundle, create an `McpServer`, and
- * register the Kanboard tools (all 39, or only the read tools in read-only mode).
+ * register the Kanboard tools (all of them, or only the read tools in read-only mode).
  *
  * Order of operations (normal path):
  * 0. `KANBOARD_MCP_READ_ONLY` — read first; an invalid value throws `ConfigError`.

@@ -34,6 +34,7 @@ export { SubtaskSchema } from "./subtask.js";
 export { CommentSchema, TaskCommentSchema } from "./comment.js";
 export { ColumnSchema } from "./column.js";
 export { CategorySchema } from "./category.js";
+export { TagSchema } from "./tag.js";
 export { SwimlaneSchema } from "./swimlane.js";
 export { UserSchema } from "./user.js";
 export { FileAttachmentSchema } from "./file.js";

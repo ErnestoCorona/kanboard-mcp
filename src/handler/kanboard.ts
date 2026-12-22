@@ -47,6 +47,7 @@ import type {
   Subtask,
   Column,
   Category,
+  Tag,
   Swimlane,
   User,
   ProjectMember,
@@ -66,6 +67,7 @@ import {
   SubtaskSchema,
   ColumnSchema,
   CategorySchema,
+  TagSchema,
   SwimlaneSchema,
   UserSchema,
   kanboardDateFormatter,
@@ -1521,6 +1523,15 @@ export class KanboardHandler {
     const raw = await this.#apiClient.call("getAllCategories", { project_id: projectId });
     this.#logger.debug({ method: "getAllCategories" }, "getAllCategories OK");
     return decodeGetList("getAllCategories", raw, CategorySchema, this.#logger);
+  }
+
+  /**
+   * Returns the tags defined in a project. Kanboard's global tags are not in it.
+   */
+  public async getTagsByProject(projectId: number): Promise<Tag[]> {
+    const raw = await this.#apiClient.call("getTagsByProject", { project_id: projectId });
+    this.#logger.debug({ method: "getTagsByProject" }, "getTagsByProject OK");
+    return decodeGetList("getTagsByProject", raw, TagSchema, this.#logger);
   }
 
   /**

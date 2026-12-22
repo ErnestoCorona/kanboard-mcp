@@ -119,6 +119,13 @@ const RAW_CATEGORY = {
   color_id: "blue",
 };
 
+const RAW_TAG = {
+  id: 4,
+  name: "urgent",
+  project_id: 12,
+  color_id: null,
+};
+
 const RAW_SWIMLANE = {
   id: "1",
   project_id: "12",
@@ -696,6 +703,28 @@ describe("getAllCategories", () => {
     expect(callMock).toHaveBeenCalledWith("getAllCategories", { project_id: 12 });
     expect(cats).toHaveLength(1);
     expect(cats[0]?.name).toBe("Backend");
+  });
+});
+
+describe("getTagsByProject", () => {
+  it("calls getTagsByProject with { project_id } and parses Tag[] in Kanboard's order", async () => {
+    const { handler, callMock } = buildHandler([RAW_USER, [RAW_TAG, { ...RAW_TAG, id: 2, name: "backend", color_id: "red" }]]);
+    const tags = await handler.getTagsByProject(12);
+    expect(callMock).toHaveBeenCalledWith("getTagsByProject", { project_id: 12 });
+    expect(tags).toEqual([
+      { id: 4, name: "urgent", project_id: 12, color_id: null },
+      { id: 2, name: "backend", project_id: 12, color_id: "red" },
+    ]);
+  });
+
+  it("returns an empty array when the project has no tags", async () => {
+    const { handler } = buildHandler([RAW_USER, []]);
+    expect(await handler.getTagsByProject(12)).toEqual([]);
+  });
+
+  it("throws KanboardApiError when raw is false", async () => {
+    const { handler } = buildHandler([RAW_USER, false]);
+    await expect(handler.getTagsByProject(12)).rejects.toBeInstanceOf(KanboardApiError);
   });
 });
 
