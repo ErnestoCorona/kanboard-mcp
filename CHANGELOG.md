@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.1] — 2026-12-22
+
 ### Fixed
 
 - **One failed answer of Kanboard no longer blocks a project until the server is restarted** (stdio). When the lookup of a project failed once, for example with `Server returned non-JSON response`, that error was cached with the project, and every tool that needs the project (`create_task`, `list_columns`, `list_project_users` and others) repeated it although Kanboard answered again. Such failures are not cached any more.
@@ -330,6 +332,7 @@ SDD change: `mcp-kanboard-v0.3.0-public-ready` (engram topic family `sdd/mcp-kan
 - Integration tests against a live Kanboard instance have not been executed; OQ-01 (JSON-RPC batch support) is verified by harness but pending real-instance confirmation.
 - 7 backlog items deferred to v0.2 — see `v0.2-backlog.md`.
 
+[0.5.1]: https://github.com/ErnestoCorona/kanboard-mcp/releases/tag/v0.5.1
 [0.5.0]: https://github.com/ErnestoCorona/kanboard-mcp/releases/tag/v0.5.0
 [0.4.1]: https://github.com/ErnestoCorona/kanboard-mcp/releases/tag/v0.4.1
 [0.4.0]: https://github.com/ErnestoCorona/kanboard-mcp/releases/tag/v0.4.0
