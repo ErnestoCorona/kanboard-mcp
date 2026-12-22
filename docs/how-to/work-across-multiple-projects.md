@@ -43,7 +43,7 @@ This is what lets you say things like:
 
 > *"Show me everything overdue in **project 17** even though we're in the mobile-app repo."*
 
-The agent will pass `project_id: 17` to `list_overdue_tasks` and bypass the resolver for that one call.
+The agent will pass `project_id: 17` to `list_overdue_tasks` and bypass the resolver for that one call. The `default_*` ids below belong to the project of the file, so they are not used for project 17 either.
 
 ## What `.kanboard.yaml` accepts
 

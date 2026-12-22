@@ -593,7 +593,9 @@ function absoluteProjectUrl(base: string, url: ProjectUrl, projectId: number): P
 /**
  * Decode a mutation response.
  * - false → KanboardApiError
- * - number → returned as-is (e.g. new entity id)
+ * - 0 → KanboardApiError: Kanboard answers it for a row it did not store,
+ *   e.g. a task in a column that does not exist
+ * - another number → returned as-is (e.g. new entity id)
  * - true → undefined (void success)
  */
 function decodeMutation(method: string, raw: unknown): number | undefined {
@@ -602,6 +604,10 @@ function decodeMutation(method: string, raw: unknown): number | undefined {
       method,
       `${method} failed (Kanboard returned false — pre-validate inputs)`,
     );
+  }
+
+  if (raw === 0) {
+    throw new KanboardApiError(method, `${method} failed (Kanboard returned 0: nothing was created)`);
   }
 
   if (typeof raw === "number") {
@@ -1326,7 +1332,13 @@ export class KanboardHandler {
           failed.push({
             index: originalIndex,
             title,
-            error: { code: "API_ERROR", message: `Unexpected result type: ${typeof raw}` },
+            error: {
+              code: "API_ERROR",
+              message:
+                raw === 0
+                  ? "createTask returned 0: nothing was created"
+                  : `Unexpected result type: ${typeof raw}`,
+            },
           });
         }
       } else {

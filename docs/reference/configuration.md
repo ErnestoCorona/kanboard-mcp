@@ -119,6 +119,7 @@ default_category_id: 3            # numeric category id
 - `project_id` and `project_identifier` are **mutually exclusive** — setting both is a startup error.
 - At least **one** of them must be set for the file to be considered valid; otherwise the file is treated as if it didn't exist (tools will require explicit `project_id` per call).
 - All `default_*` fields are optional. They never override an explicit value passed by the caller.
+- They are ids of the project the file is for, so they apply to that project only. A call with the `project_id` or `project_identifier` of another project ignores them.
 - The file is read on the first tool call that needs it, then **cached for the process lifetime**. Restart the MCP server to pick up edits.
 
 ### Resolution order (highest priority first)

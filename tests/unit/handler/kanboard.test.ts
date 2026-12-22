@@ -508,6 +508,14 @@ describe("createTask", () => {
     const { handler } = buildHandler([RAW_USER, false]);
     await expect(handler.createTask({ title: "New Task", project_id: 12 })).rejects.toBeInstanceOf(KanboardApiError);
   });
+
+  it("fails when Kanboard answers 0: it has created nothing", async () => {
+    const { handler } = buildHandler([RAW_USER, 0]);
+
+    await expect(handler.createTask({ title: "New Task", project_id: 12, column_id: 596 })).rejects.toThrow(
+      "createTask failed (Kanboard returned 0: nothing was created)",
+    );
+  });
 });
 
 describe("updateTask", () => {

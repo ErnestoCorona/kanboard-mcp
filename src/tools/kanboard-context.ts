@@ -22,8 +22,8 @@
  *   on unchanged: "does not exist" would claim more than Kanboard said.
  * - Caching: results are cached by resolved cwd string so repeated tool calls
  *   within the same process pay zero cost after the first resolution.
- * - Defaults: optional fields from .kanboard.yaml are merged regardless of
- *   whether project_id was explicit or yaml-sourced.
+ * - Defaults: the optional fields of .kanboard.yaml are ids of the project that
+ *   file is for, so they apply to that project only, however it was named.
  * - `localConfig: false` (HTTP transport, spec S12): no .kanboard.yaml is read,
  *   the process-wide cache is neither read nor written (it would be shared by
  *   callers with different credentials), the explicit project is validated on
@@ -36,6 +36,7 @@ import { resolveKanboardYaml } from "../config/kanboard-yaml.js";
 import type { KanboardYamlConfig } from "../config/kanboard-yaml.js";
 import { ConfigError, NotFoundError, ProjectContextError } from "../shared/errors.js";
 import type { KanboardHandler } from "../handler/kanboard.js";
+import type { Project } from "../shared/types.js";
 import { resolve } from "node:path";
 
 // ---------------------------------------------------------------------------
@@ -46,11 +47,12 @@ import { resolve } from "node:path";
  * Resolved project context — returned by `resolveProjectContext`.
  *
  * `yamlPath` is null when no .kanboard.yaml was found (project was provided
- * via explicit arg). `defaults` is empty when no optional yaml fields exist.
+ * via explicit arg) or it belongs to another project. `defaults` is empty then,
+ * and when no optional yaml fields exist.
  */
 export interface ResolvedProjectContext {
   projectId: number;
-  /** Absolute path to the .kanboard.yaml used, or null when no yaml was involved. */
+  /** Absolute path to the .kanboard.yaml used, or null when none was, or when it is for another project. */
   yamlPath: string | null;
   defaults: {
     swimlaneId?: number;
@@ -130,9 +132,24 @@ function extractDefaults(yamlConfig: KanboardYamlConfig | null | undefined): Res
 }
 
 /**
+ * The context of a project named explicitly. The defaults of .kanboard.yaml are
+ * ids of the project that file is for: they only apply when it is this one.
+ */
+function explicitContext(project: { id: number; identifier: string }, cwd: string): ResolvedProjectContext {
+  const yaml = resolveKanboardYaml(cwd);
+  const own =
+    yaml !== null &&
+    (yaml.config.project_id === project.id ||
+      yaml.config.project_identifier?.toLowerCase() === project.identifier.toLowerCase());
+  return own
+    ? { projectId: project.id, yamlPath: yaml.path, defaults: extractDefaults(yaml.config) }
+    : { projectId: project.id, yamlPath: null, defaults: {} };
+}
+
+/**
  * Validate that a project exists on the server via getProjectById.
  *
- * On success: resolves to the project id (unchanged).
+ * On success: resolves to the project.
  * On NotFoundError: wraps in ConfigError with a hint pointing at the source.
  *
  * @param handler    - KanboardHandler to call getProjectById.
@@ -145,9 +162,9 @@ async function validateProjectExists(
   projectId: number,
   sourceHint: string,
   yamlHint = true,
-): Promise<void> {
+): Promise<Project> {
   try {
-    await handler.getProjectById(projectId);
+    return await handler.getProjectById(projectId);
   } catch (err) {
     if (NotFoundError.is(err)) {
       throw new ProjectContextError(
@@ -165,13 +182,12 @@ async function validateProjectExists(
  * Resolve an explicit project_identifier to its project (existence is validated
  * by the lookup itself). NotFoundError → ProjectContextError("not_found").
  */
-async function projectIdForExplicitIdentifier(
+async function projectForExplicitIdentifier(
   handler: KanboardHandler,
   identifier: string,
-): Promise<number> {
+): Promise<Project> {
   try {
-    const project = await handler.getProjectByIdentifier(identifier);
-    return project.id;
+    return await handler.getProjectByIdentifier(identifier);
   } catch (err) {
     if (NotFoundError.is(err)) {
       throw new ProjectContextError(
@@ -199,8 +215,8 @@ async function resolveWithoutLocalConfig(
   }
 
   if (opts.explicitProjectIdentifier !== undefined) {
-    const projectId = await projectIdForExplicitIdentifier(handler, opts.explicitProjectIdentifier);
-    return { projectId, yamlPath: null, defaults: {} };
+    const project = await projectForExplicitIdentifier(handler, opts.explicitProjectIdentifier);
+    return { projectId: project.id, yamlPath: null, defaults: {} };
   }
 
   throw new ProjectContextError("missing", PROJECT_REQUIRED_MESSAGE);
@@ -221,6 +237,8 @@ async function resolveWithoutLocalConfig(
  *    - yaml has `project_id` → validated via `handler.getProjectById()` (FR-30).
  *    - yaml has `project_identifier` → resolved via `handler.getProjectByIdentifier()`.
  * 4. None — throws `ConfigError` with actionable message.
+ *
+ * With 1 and 2 the yaml defaults only apply to the project the yaml is for.
  *
  * Results are cached per (cwd, source, id/identifier) for the process lifetime.
  * The validation getProjectById call is thus made ONCE per unique project context.
@@ -256,19 +274,12 @@ export async function resolveProjectContext(
     const explicitProjectId = opts.explicitProjectId;
     const promise = (async (): Promise<ResolvedProjectContext> => {
       // Validate existence (FR-30) — throws ConfigError on NotFoundError.
-      await validateProjectExists(
+      const { identifier } = await validateProjectExists(
         handler,
         explicitProjectId,
         `passed as project_id argument`,
       );
-
-      // Merge yaml defaults if yaml is present in the tree.
-      const yaml = resolveKanboardYaml(resolvedCwd);
-      return {
-        projectId: explicitProjectId,
-        yamlPath: yaml?.path ?? null,
-        defaults: extractDefaults(yaml?.config),
-      };
+      return explicitContext({ id: explicitProjectId, identifier }, resolvedCwd);
     })();
 
     _cache.set(key, promise);
@@ -285,14 +296,7 @@ export async function resolveProjectContext(
     const explicitIdentifier = opts.explicitProjectIdentifier;
     const promise = (async (): Promise<ResolvedProjectContext> => {
       // getProjectByIdentifier throws NotFoundError if not found — existence is validated implicitly.
-      const projectId = await projectIdForExplicitIdentifier(handler, explicitIdentifier);
-
-      const yaml = resolveKanboardYaml(resolvedCwd);
-      return {
-        projectId,
-        yamlPath: yaml?.path ?? null,
-        defaults: extractDefaults(yaml?.config),
-      };
+      return explicitContext(await projectForExplicitIdentifier(handler, explicitIdentifier), resolvedCwd);
     })();
 
     _cache.set(key, promise);
