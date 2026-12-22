@@ -107,6 +107,18 @@ export function _clearProjectContextCache(): void {
   _cache.clear();
 }
 
+/**
+ * Cache a resolution under `key`, unless it fails: Kanboard may answer the next
+ * time. Callers that come while it is in flight share it either way.
+ */
+function remember(key: string, promise: Promise<ResolvedProjectContext>): Promise<ResolvedProjectContext> {
+  _cache.set(key, promise);
+  void promise.catch(() => {
+    if (_cache.get(key) === promise) _cache.delete(key);
+  });
+  return promise;
+}
+
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
@@ -240,7 +252,7 @@ async function resolveWithoutLocalConfig(
  *
  * With 1 and 2 the yaml defaults only apply to the project the yaml is for.
  *
- * Results are cached per (cwd, source, id/identifier) for the process lifetime.
+ * Results are cached per (cwd, source, id/identifier) for the process lifetime; failures are not.
  * The validation getProjectById call is thus made ONCE per unique project context.
  *
  * With `opts.localConfig === false` only steps 1 and 2 apply, without yaml
@@ -282,8 +294,7 @@ export async function resolveProjectContext(
       return explicitContext({ id: explicitProjectId, identifier }, resolvedCwd);
     })();
 
-    _cache.set(key, promise);
-    return promise;
+    return remember(key, promise);
   }
 
   // ── 2. Explicit project_identifier ─────────────────────────────────────
@@ -299,8 +310,7 @@ export async function resolveProjectContext(
       return explicitContext(await projectForExplicitIdentifier(handler, explicitIdentifier), resolvedCwd);
     })();
 
-    _cache.set(key, promise);
-    return promise;
+    return remember(key, promise);
   }
 
   // ── 3. .kanboard.yaml walk-up ───────────────────────────────────────────
@@ -333,8 +343,7 @@ export async function resolveProjectContext(
         };
       })();
 
-      _cache.set(key, promise);
-      return promise;
+      return remember(key, promise);
     }
 
     if (yamlConfig.project_identifier !== undefined) {
@@ -369,8 +378,7 @@ export async function resolveProjectContext(
         };
       })();
 
-      _cache.set(key, promise);
-      return promise;
+      return remember(key, promise);
     }
 
     // yaml was loaded but has neither project_id nor project_identifier — this
