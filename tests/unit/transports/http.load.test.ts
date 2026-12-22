@@ -584,10 +584,12 @@ describe("an answer the client does not read", () => {
 
       expect(called).toBe(true);
       expect(remaining).toBe(0);
-      // The answer was written, but never delivered.
-      const access = logs().filter((line) => line["msg"] === "http request");
-      expect(access).toHaveLength(1);
-      expect(access[0]).toMatchObject({ status: 200, aborted: true, user: "alice" });
+      // The answer was written, but never delivered. The server stops counting a connection when it
+      // destroys it, and writes the access line when the connection reports its close, a moment later.
+      const access = (): LogLine[] => logs().filter((line) => line["msg"] === "http request");
+      await until(() => access().length > 0);
+      expect(access()).toHaveLength(1);
+      expect(access()[0]).toMatchObject({ status: 200, aborted: true, user: "alice" });
       wire.socket.destroy();
     } finally {
       await big.close();

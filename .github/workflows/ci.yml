@@ -15,6 +15,7 @@ jobs:
   verify:
     name: typecheck · lint · test
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     strategy:
       fail-fast: false
@@ -49,6 +50,7 @@ jobs:
   gitleaks:
     name: gitleaks scan
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout
         uses: actions/checkout@v4
