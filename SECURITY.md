@@ -27,10 +27,12 @@ Only the latest minor release receives security updates:
 
 | Version  | Supported          |
 | -------- | ------------------ |
-| 0.3.x    | ✅                 |
+| 0.5.x    | ✅                 |
+| 0.4.x    | Critical patches only, until 2027-03-22 |
+| 0.3.x    | Critical patches only, until 2027-03-18 |
 | < 0.3    | ❌                 |
 
-Once 0.4.x ships, 0.3.x will continue to receive critical security patches for **3 months** to give users a migration window.
+When a new minor release ships, the one before it receives critical security patches for another **3 months** to give users a migration window.
 
 ## Best Practices for Users
 
