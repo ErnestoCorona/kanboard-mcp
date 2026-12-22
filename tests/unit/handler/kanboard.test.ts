@@ -850,6 +850,21 @@ describe("createTasksBatch", () => {
     expect(result.created[2]).toMatchObject({ index: 2, task_id: 103, title: "Task 2" });
   });
 
+  it("an answer of 0 is a failed item: Kanboard has created nothing", async () => {
+    const { handler, batchMock } = buildHandler([RAW_USER]);
+    batchMock.mockResolvedValueOnce([
+      { ok: true, index: 0, result: 101 },
+      { ok: true, index: 1, result: 0 },
+    ]);
+
+    expect(await handler.createTasksBatch(12, [makeItem(0), makeItem(1)])).toEqual({
+      created: [{ index: 0, task_id: 101, title: "Task 0" }],
+      failed: [
+        { index: 1, title: "Task 1", error: { code: "API_ERROR", message: "createTask returned 0: nothing was created" } },
+      ],
+    });
+  });
+
   it("mixed: item index 1 fails (ok:false) → created has 0,2; failed has 1", async () => {
     const { handler, batchMock } = buildHandler([RAW_USER]);
     batchMock.mockResolvedValueOnce([

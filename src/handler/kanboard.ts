@@ -528,8 +528,8 @@ function taskDatesMayBeOff(method: string, written: string, failed: BatchCreateT
   );
 }
 
-// Together with the ids of the tasks that were written, this stays below the 4 096 characters at which the HTTP
-// transport cuts an error text.
+// Together with the ids of the tasks that were written, this ordinarily stays below the 4 096 characters at which the
+// HTTP transport cuts an error text; titles that need much escaping can exceed it, and then the end is cut.
 const MAX_FAILURES_NAMED = 20;
 const MAX_FAILURE_TITLE = 50;
 const MAX_FAILURE_MESSAGE = 80;
