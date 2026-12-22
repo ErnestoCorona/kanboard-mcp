@@ -23,7 +23,7 @@ We follow [Coordinated Disclosure](https://en.wikipedia.org/wiki/Coordinated_vul
 
 ## Supported Versions
 
-Only the latest minor release receives security updates:
+The latest minor release receives all security updates, earlier ones only critical patches for a limited time:
 
 | Version  | Supported          |
 | -------- | ------------------ |

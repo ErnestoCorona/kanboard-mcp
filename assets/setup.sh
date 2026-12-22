@@ -51,7 +51,7 @@ say "  ${DIM}}${RESET}"
 say "${DIM}}${RESET}"
 sleep 2.6
 
-# --- Step 2: verify ---------------------------------------------------------
+# --- Step 2: restart and ask ------------------------------------------------
 say ""
 say "${BOLD}${BLUE}② ${RESET}${BOLD}Restart your client and ask${RESET}"
 sleep 0.7
