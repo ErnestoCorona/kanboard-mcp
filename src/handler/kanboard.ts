@@ -21,7 +21,8 @@
  * each answer decoded exactly like its single-call method.
  *
  * `getMe()` cache: kicked off eagerly in the ctor (eager-but-non-fatal).
- * The rejected promise is stored and surfaces only when `getMe()` is awaited.
+ * A failure is not kept: the next `getMe()` asks again. Only refused
+ * credentials (401) are, and surface whenever `getMe()` is awaited.
  */
 
 import type { Logger } from "pino";
@@ -646,8 +647,8 @@ export class KanboardHandler {
 
   /**
    * Promise for the getMe() call initiated in the ctor (or, with
-   * `eagerGetMe: false`, by the first `getMe()`; `undefined` until then).
-   * Eager-but-non-fatal: ctor returns immediately; failure surfaces on first await.
+   * `eagerGetMe: false`, by the first `getMe()`); `undefined` until then and
+   * after a failure, see {@link KanboardHandler.#startGetMe}.
    */
   #getMePromise: Promise<User> | undefined;
 
@@ -658,20 +659,25 @@ export class KanboardHandler {
     if (opts.eagerGetMe !== false) void this.#startGetMe();
   }
 
-  /** Fire the getMe RPC once and keep its promise for every later `getMe()`. */
+  /**
+   * Fire the getMe RPC and keep its promise for every later `getMe()`, unless it
+   * fails for a reason that can pass. A 401 cannot: the credentials are those of
+   * the process, and Kanboard counts every try as a failed login.
+   */
   #startGetMe(): Promise<User> {
     const promise = this.#initGetMe();
     this.#getMePromise = promise;
     // Guard the eager promise so a NEVER-awaited rejection can't crash the
     // process. Node ≥15 terminates on an unhandled rejection by default. The
-    // failure is still surfaced LAZILY to the first `await getMe()` caller
-    // (which attaches its own handler), but a registry that only runs
+    // failure is still surfaced to whoever awaits `getMe()` (and attaches its
+    // own handler), but a registry that only runs
     // `initialize` + `tools/list` — e.g. Glama's Docker introspection with
     // unreachable placeholder credentials — never awaits it. Without this no-op
     // handler that background rejection is "unhandled" and kills the server
     // mid-introspect, which is exactly the "eager-but-non-fatal" contract above.
-    void promise.catch(() => {
-      /* surfaced on demand via getMe(); swallowed here to stay non-fatal */
+    void promise.catch((err: unknown) => {
+      const refused = AuthError.is(err) && err.code === 401;
+      if (!refused && this.#getMePromise === promise) this.#getMePromise = undefined;
     });
     return promise;
   }
@@ -680,8 +686,7 @@ export class KanboardHandler {
 
   /**
    * Private async method that fires the getMe RPC and caches the User.
-   * Called once in ctor. On failure the rejected promise is held — it surfaces
-   * as AuthError on the first `await getMe()` call.
+   * A failure is an AuthError.
    */
   async #initGetMe(): Promise<User> {
     try {
@@ -700,7 +705,7 @@ export class KanboardHandler {
       if (err instanceof AuthError) throw err;
       const wrapped = new AuthError(
         "getMe",
-        `getMe() failed during initialization: ${err instanceof Error ? err.message : String(err)}`,
+        `getMe() failed: ${err instanceof Error ? err.message : String(err)}`,
         { cause: err },
       );
       throw wrapped;
@@ -708,13 +713,14 @@ export class KanboardHandler {
   }
 
   /**
-   * Returns the cached User from the `getMe` call initiated at construction.
+   * Returns the cached User, from the `getMe` call initiated at construction or,
+   * when that failed, from a new one.
    *
    * In `app` mode this resolves to the `jsonrpc` system user — comments authored
    * via `createComment` will show that user as author. Use `personal` mode for
    * human-attributed comments.
    *
-   * @throws {AuthError} when the initial getMe call failed (wrong token, etc.)
+   * @throws {AuthError} when the getMe call fails (wrong token, etc.)
    */
   public getMe(): Promise<User> {
     return this.#getMePromise ?? this.#startGetMe();

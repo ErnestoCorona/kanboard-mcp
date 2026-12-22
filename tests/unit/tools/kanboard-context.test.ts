@@ -40,7 +40,7 @@ import {
   _clearProjectContextCache,
 } from "../../../src/tools/kanboard-context.js";
 import { _clearKanboardYamlCache } from "../../../src/config/kanboard-yaml.js";
-import { ConfigError, NotFoundError, ProjectUnavailableError, toToolErrorResult } from "../../../src/shared/errors.js";
+import { AuthError, ConfigError, NotFoundError, ProjectUnavailableError, toToolErrorResult } from "../../../src/shared/errors.js";
 import type { KanboardHandler } from "../../../src/handler/kanboard.js";
 import type { Project } from "../../../src/shared/types.js";
 
@@ -497,6 +497,50 @@ describe("resolveProjectContext — caching (FR-30: validate once per process)",
     await resolveProjectContext(handler, { cwd });
 
     expect(getProjectByIdentifierMock).toHaveBeenCalledOnce();
+  });
+});
+
+describe("resolveProjectContext — a failure is not cached", () => {
+  it.each([
+    ["project_id argument", "", { explicitProjectId: 42 }],
+    ["project_identifier argument", "", { explicitProjectIdentifier: "TESTPROJ" }],
+    ["project_id of the yaml", "project_id: 42", {}],
+    ["project_identifier of the yaml", "project_identifier: TESTPROJ", {}],
+  ])("the next call asks Kanboard again, and its answer is cached: %s", async (_name, yaml, explicit) => {
+    const cwd = tmpDir();
+    if (yaml !== "") writeYaml(cwd, yaml);
+    const { handler, getProjectByIdMock, getProjectByIdentifierMock } = buildMockHandler();
+    const lookup = "explicitProjectId" in explicit || yaml.startsWith("project_id:") ? getProjectByIdMock : getProjectByIdentifierMock;
+    lookup.mockRejectedValueOnce(new Error("Server returned non-JSON response"));
+
+    await expect(resolveProjectContext(handler, { ...explicit, cwd })).rejects.toThrow("Server returned non-JSON response");
+    expect((await resolveProjectContext(handler, { ...explicit, cwd })).projectId).toBe(42);
+    await resolveProjectContext(handler, { ...explicit, cwd });
+
+    expect(lookup).toHaveBeenCalledTimes(2);
+  });
+
+  it("refused credentials (401) stay cached: each try counts as a failed login", async () => {
+    const cwd = tmpDir();
+    const { handler, getProjectByIdMock } = buildMockHandler();
+    getProjectByIdMock.mockRejectedValueOnce(new AuthError("getProjectById", "HTTP 401 Unauthorized", { code: 401 }));
+
+    for (let i = 0; i < 2; i++) {
+      await expect(resolveProjectContext(handler, { explicitProjectId: 42, cwd })).rejects.toThrow("HTTP 401 Unauthorized");
+    }
+
+    expect(getProjectByIdMock).toHaveBeenCalledOnce();
+  });
+
+  it("callers at the same time share one failing lookup", async () => {
+    const cwd = tmpDir();
+    const { handler, getProjectByIdMock } = buildMockHandler();
+    getProjectByIdMock.mockRejectedValueOnce(new Error("down"));
+
+    const calls = [1, 2].map(() => resolveProjectContext(handler, { explicitProjectId: 42, cwd }));
+
+    expect((await Promise.allSettled(calls)).map((r) => r.status)).toEqual(["rejected", "rejected"]);
+    expect(getProjectByIdMock).toHaveBeenCalledOnce();
   });
 });
 

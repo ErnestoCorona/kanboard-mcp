@@ -216,6 +216,26 @@ describe("getMe lifecycle", () => {
     await expect(handler.getMe()).rejects.toBeInstanceOf(AuthError);
   });
 
+  it("a failure is not kept: a later getMe() asks again, and that answer is cached", async () => {
+    const { handler, callMock } = buildHandler([new Error("Network failure"), new Error("still down"), RAW_USER]);
+    await new Promise((resolve) => setTimeout(resolve, 0)); // the call of the constructor has failed, unseen
+
+    await expect(handler.getMe()).rejects.toThrow("getMe() failed: still down");
+    expect(await handler.getMe()).toMatchObject(PARSED_USER);
+    await handler.getMe();
+
+    expect(callMock).toHaveBeenCalledTimes(3);
+  });
+
+  it("refused credentials are kept: they stay the same for the life of the process, and each try counts as a failed login", async () => {
+    const { handler, callMock } = buildHandler([new AuthError("getMe", "HTTP 401 Unauthorized", { code: 401 }), RAW_USER]);
+
+    await expect(handler.getMe()).rejects.toThrow("HTTP 401 Unauthorized");
+    await expect(handler.getMe()).rejects.toThrow("HTTP 401 Unauthorized");
+
+    expect(callMock).toHaveBeenCalledOnce();
+  });
+
   it("getMeId() returns user id number", async () => {
     const { handler } = buildHandler([RAW_USER]);
     const id = await handler.getMeId();
