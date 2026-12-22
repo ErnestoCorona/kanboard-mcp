@@ -14,7 +14,7 @@ If you can't see project #42 when you log into Kanboard as Maria, then Maria's p
 
 ## How a tool call gets authorized
 
-The flow is the same for every tool (41 over stdio):
+The flow is the same for every tool (42 over stdio):
 
 ```
 MCP client → kanboard-mcp → Kanboard JSON-RPC API
@@ -97,7 +97,7 @@ Pino structured logging redacts `apiToken`, `password`, `authorization`, `req.he
 
 ### "Can I restrict which tools a user can call?"
 
-Only all or nothing: `--read-only` (or `KANBOARD_MCP_READ_ONLY=true`) registers just the 13 read tools, for every caller of that server. Otherwise every tool is listed for anyone with a valid token, and what it *does* is gated by Kanboard's ACL — so a user without write access to project #42 will get a clean permission error from `update_task`, but the tool itself remains listed. Delegated requests always get the read tools only.
+Only all or nothing: `--read-only` (or `KANBOARD_MCP_READ_ONLY=true`) registers just the 14 read tools, for every caller of that server. Otherwise every tool is listed for anyone with a valid token, and what it *does* is gated by Kanboard's ACL — so a user without write access to project #42 will get a clean permission error from `update_task`, but the tool itself remains listed. Delegated requests always get the read tools only.
 
 For anything finer, enforce it upstream of the MCP — at the agent / client level — or with a Kanboard user whose role doesn't include the relevant permissions in the first place.
 

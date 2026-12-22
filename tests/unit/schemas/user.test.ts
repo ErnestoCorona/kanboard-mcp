@@ -120,3 +120,11 @@ describe("UserSchema — passthrough", () => {
     ).not.toThrow();
   });
 });
+
+describe("UserSchema — fields a user has never set", () => {
+  it("accepts null for timezone, language, name and email, as Kanboard sends them", () => {
+    const result = UserSchema.parse({ ...fullUserFixture, timezone: null, language: null, name: null, email: null });
+
+    expect(result).toEqual({ ...UserSchema.parse(fullUserFixture), name: "", email: "" });
+  });
+});

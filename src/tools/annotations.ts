@@ -58,6 +58,7 @@ export const TOOL_ANNOTATIONS: Readonly<Record<string, KanboardToolAnnotations>>
   list_projects: read("List projects"),
   list_subtasks: read("List subtasks"),
   list_swimlanes: read("List swimlanes"),
+  list_tags: read("List tags"),
   list_tasks: read("List tasks"),
   search_tasks: read("Search tasks"),
 

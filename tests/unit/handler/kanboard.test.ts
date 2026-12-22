@@ -119,6 +119,13 @@ const RAW_CATEGORY = {
   color_id: "blue",
 };
 
+const RAW_TAG = {
+  id: 4,
+  name: "urgent",
+  project_id: 12,
+  color_id: null,
+};
+
 const RAW_SWIMLANE = {
   id: "1",
   project_id: "12",
@@ -501,6 +508,14 @@ describe("createTask", () => {
     const { handler } = buildHandler([RAW_USER, false]);
     await expect(handler.createTask({ title: "New Task", project_id: 12 })).rejects.toBeInstanceOf(KanboardApiError);
   });
+
+  it("fails when Kanboard answers 0: it has created nothing", async () => {
+    const { handler } = buildHandler([RAW_USER, 0]);
+
+    await expect(handler.createTask({ title: "New Task", project_id: 12, column_id: 596 })).rejects.toThrow(
+      "createTask failed (Kanboard returned 0: nothing was created)",
+    );
+  });
 });
 
 describe("updateTask", () => {
@@ -699,6 +714,28 @@ describe("getAllCategories", () => {
   });
 });
 
+describe("getTagsByProject", () => {
+  it("calls getTagsByProject with { project_id } and parses Tag[] in Kanboard's order", async () => {
+    const { handler, callMock } = buildHandler([RAW_USER, [RAW_TAG, { ...RAW_TAG, id: 2, name: "backend", color_id: "red" }]]);
+    const tags = await handler.getTagsByProject(12);
+    expect(callMock).toHaveBeenCalledWith("getTagsByProject", { project_id: 12 });
+    expect(tags).toEqual([
+      { id: 4, name: "urgent", project_id: 12, color_id: null },
+      { id: 2, name: "backend", project_id: 12, color_id: "red" },
+    ]);
+  });
+
+  it("returns an empty array when the project has no tags", async () => {
+    const { handler } = buildHandler([RAW_USER, []]);
+    expect(await handler.getTagsByProject(12)).toEqual([]);
+  });
+
+  it("throws KanboardApiError when raw is false", async () => {
+    const { handler } = buildHandler([RAW_USER, false]);
+    await expect(handler.getTagsByProject(12)).rejects.toBeInstanceOf(KanboardApiError);
+  });
+});
+
 describe("getProjectUsers", () => {
   it("calls getProjectUsers with { project_id } and parses ProjectMember[]", async () => {
     const { handler, callMock } = buildHandler([RAW_USER, { 1: "admin", 2: "alice" }]);
@@ -811,6 +848,21 @@ describe("createTasksBatch", () => {
     expect(result.created[0]).toMatchObject({ index: 0, task_id: 101, title: "Task 0" });
     expect(result.created[1]).toMatchObject({ index: 1, task_id: 102, title: "Task 1" });
     expect(result.created[2]).toMatchObject({ index: 2, task_id: 103, title: "Task 2" });
+  });
+
+  it("an answer of 0 is a failed item: Kanboard has created nothing", async () => {
+    const { handler, batchMock } = buildHandler([RAW_USER]);
+    batchMock.mockResolvedValueOnce([
+      { ok: true, index: 0, result: 101 },
+      { ok: true, index: 1, result: 0 },
+    ]);
+
+    expect(await handler.createTasksBatch(12, [makeItem(0), makeItem(1)])).toEqual({
+      created: [{ index: 0, task_id: 101, title: "Task 0" }],
+      failed: [
+        { index: 1, title: "Task 1", error: { code: "API_ERROR", message: "createTask returned 0: nothing was created" } },
+      ],
+    });
   });
 
   it("mixed: item index 1 fails (ok:false) → created has 0,2; failed has 1", async () => {
@@ -960,12 +1012,10 @@ describe("updateProject", () => {
     );
   });
 
-  it("ISO date forwarded unchanged to api-client (handler accepts any value)", async () => {
-    const { handler, callMock } = buildHandler([RAW_USER, true]);
-    const start = "2026-01-01T00:00:00.000Z";
-    await handler.updateProject({ project_id: 12, start_date: start });
-    const arg = callMock.mock.calls[1]?.[1] as Record<string, unknown> | undefined;
-    expect(arg?.["start_date"]).toBe(start);
+  it("an instant is sent as its day in Kanboard's timezone", async () => {
+    const { handler, callMock } = buildHandler([RAW_USER, "America/New_York", true]);
+    await handler.updateProject({ project_id: 12, start_date: "2026-01-01T00:00:00.000Z" });
+    expect(callMock).toHaveBeenLastCalledWith("updateProject", { project_id: 12, start_date: "2025-12-31" });
   });
 });
 

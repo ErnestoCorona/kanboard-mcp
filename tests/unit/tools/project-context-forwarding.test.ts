@@ -25,6 +25,7 @@ import { listMyTasksTool } from "../../../src/tools/list-my-tasks.js";
 import { listOverdueTasksTool } from "../../../src/tools/list-overdue-tasks.js";
 import { listProjectUsersTool } from "../../../src/tools/list-project-users.js";
 import { listSwimlanesTool } from "../../../src/tools/list-swimlanes.js";
+import { listTagsTool } from "../../../src/tools/list-tags.js";
 import { listTasksTool } from "../../../src/tools/list-tasks.js";
 import { moveTaskPositionTool } from "../../../src/tools/move-task-position.js";
 import { searchTasksTool } from "../../../src/tools/search-tasks.js";
@@ -51,6 +52,7 @@ const CASES: [name: string, tool: ToolUnderTest, input: Record<string, unknown>]
   ["list_overdue_tasks", listOverdueTasksTool, { scope: "project", project_id: 7 }],
   ["list_project_users", listProjectUsersTool, { project_id: 7 }],
   ["list_swimlanes", listSwimlanesTool, { project_id: 7 }],
+  ["list_tags", listTagsTool, { project_id: 7 }],
   ["list_tasks", listTasksTool, { project_id: 7 }],
   ["move_task_position", moveTaskPositionTool, { project_id: 7, task_id: 1, column_id: 2 }],
   ["search_tasks", searchTasksTool, { project_id: 7, query: "status:open" }],

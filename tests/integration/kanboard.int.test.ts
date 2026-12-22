@@ -486,6 +486,21 @@ describe("lookups", () => {
   );
 
   it(
+    "get_tags_by_project for test project returns tags of that project only",
+    async () => {
+      const name = "kanboard-mcp-integration";
+      const taskId = await handler.createTask({ project_id: projectId, title: "[INT] list_tags", tags: [name] });
+      trackTask(tracker, taskId);
+
+      const tags = await handler.getTagsByProject(projectId);
+
+      expect(tags.map((tag) => tag.name)).toContain(name);
+      expect(tags.every((tag) => tag.project_id === projectId)).toBe(true);
+    },
+    30_000,
+  );
+
+  it(
     "get_version returns a non-empty string",
     async () => {
       const version = await handler.getVersion();

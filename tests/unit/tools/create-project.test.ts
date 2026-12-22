@@ -8,10 +8,9 @@
  * - happy path: name only → project_id returned
  * - happy path: all optional fields forwarded
  * - undeclared optional fields NOT forwarded to handler
- * - start_date / end_date as ISO 8601 strings → converted to epoch seconds
- * - start_date / end_date as epoch numbers → passed through
+ * - start_date / end_date → handed to the handler as given, which converts them
+ *   (what Kanboard gets, and invalid dates: project-dates.test.ts)
  * - email valid → forwarded; invalid → ValidationError
- * - invalid ISO date string rejected (ValidationError from isoToEpoch)
  * - Zod: empty name rejected
  * - Zod: name > 255 chars rejected
  * - Zod: unknown fields rejected (.strict())
@@ -101,22 +100,23 @@ describe("create_project — happy path", () => {
     expect(callArg).not.toHaveProperty("email");
   });
 
-  it("converts ISO 8601 start_date / end_date strings to epoch seconds", async () => {
+  it("hands start_date / end_date to the handler as given", async () => {
     const { deps, createProjectMock } = buildDeps(10);
 
     await createProjectTool.handler(
       {
         name: "Dated",
         start_date: "2026-06-01T00:00:00Z",
-        end_date: "2026-07-01T00:00:00Z",
+        end_date: null,
       },
       deps,
     );
 
-    const callArg = createProjectMock.mock.calls[0]?.[0] as Record<string, unknown>;
-    // 2026-06-01T00:00:00Z = 1780531200; 2026-07-01T00:00:00Z = 1783209600
-    expect(callArg.start_date).toBe(Math.floor(new Date("2026-06-01T00:00:00Z").getTime() / 1000));
-    expect(callArg.end_date).toBe(Math.floor(new Date("2026-07-01T00:00:00Z").getTime() / 1000));
+    expect(createProjectMock).toHaveBeenCalledWith({
+      name: "Dated",
+      start_date: "2026-06-01T00:00:00Z",
+      end_date: null,
+    });
   });
 });
 
@@ -146,14 +146,6 @@ describe("create_project — Zod validation", () => {
     const { deps, createProjectMock } = buildDeps();
     await expect(
       createProjectTool.handler({ name: "X", email: "not-an-email" }, deps),
-    ).rejects.toThrow();
-    expect(createProjectMock).not.toHaveBeenCalled();
-  });
-
-  it("rejects invalid ISO 8601 start_date string", async () => {
-    const { deps, createProjectMock } = buildDeps();
-    await expect(
-      createProjectTool.handler({ name: "X", start_date: "not-a-date" }, deps),
     ).rejects.toThrow();
     expect(createProjectMock).not.toHaveBeenCalled();
   });

@@ -18,7 +18,7 @@
 
 import { z } from "zod";
 import {
-  epochSeconds,
+  calendarDay,
   kanboardBoolean,
   nullableForeignKey,
   nullableString,
@@ -68,9 +68,9 @@ export const ProjectSchema = z
     default_swimlane: z.string().optional().default(""),
     show_default_swimlane: kanboardBoolean.optional().default(true),
 
-    // Dates (epoch seconds → ISO)
-    start_date: epochSeconds,
-    end_date: epochSeconds,
+    // Dates: calendar days, stored as text
+    start_date: calendarDay,
+    end_date: calendarDay,
 
     // Kanboard v1.2+ returns an object {board, list} (+ public_board / feed URLs
     // carrying the token for public projects) — older versions a plain string

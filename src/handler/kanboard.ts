@@ -34,6 +34,7 @@ import {
   ResponseSchemaError,
   ValidationError,
   AuthError,
+  TimeoutError,
   type LenientEntity,
 } from "../shared/errors.js";
 import type {
@@ -46,12 +47,15 @@ import type {
   Subtask,
   Column,
   Category,
+  Tag,
   Swimlane,
   User,
   ProjectMember,
   BatchCall,
+  BatchResult,
   BatchCreateTasksItem,
   BatchCreateTasksResult,
+  DateInput,
 } from "../shared/types.js";
 import { BATCH_TASK_CAP } from "../shared/constants.js";
 import {
@@ -63,8 +67,11 @@ import {
   SubtaskSchema,
   ColumnSchema,
   CategorySchema,
+  TagSchema,
   SwimlaneSchema,
   UserSchema,
+  kanboardDateFormatter,
+  parseDate,
 } from "../schemas/index.js";
 import { createLogger } from "../shared/logger.js";
 import type { ApiClient } from "./api-client.js";
@@ -95,16 +102,14 @@ export interface CreateTaskInput {
   column_id?: number | undefined;
   owner_id?: number | undefined;
   creator_id?: number | undefined;
-  /** ISO 8601 string — caller converts to epoch before sending (or pass epoch directly). */
-  date_due?: number | string | undefined;
+  date_due?: DateInput | undefined;
   category_id?: number | undefined;
   score?: number | undefined;
   swimlane_id?: number | undefined;
   priority?: number | undefined;
   reference?: string | undefined;
   tags?: string[] | undefined;
-  /** ISO 8601 string or epoch seconds. */
-  date_started?: number | string | undefined;
+  date_started?: DateInput | undefined;
 }
 
 export interface UpdateTaskInput {
@@ -121,13 +126,15 @@ export interface UpdateTaskInput {
   color_id?: string | undefined;
   owner_id?: number | undefined;
   creator_id?: number | undefined;
-  date_due?: number | string | undefined;
+  /** `null` clears the date. */
+  date_due?: DateInput | undefined;
   category_id?: number | undefined;
   score?: number | undefined;
   priority?: number | undefined;
   reference?: string | undefined;
   tags?: string[] | undefined;
-  date_started?: number | string | undefined;
+  /** `null` clears the date. */
+  date_started?: DateInput | undefined;
 }
 
 // ─── readBatch ─────────────────────────────────────────────────────────────
@@ -443,6 +450,125 @@ function batchItemError(method: string, error: { code: number; message: string }
   return new KanboardApiError(method, error.message, { code: error.code });
 }
 
+// ─── Dates ─────────────────────────────────────────────────────────────────
+
+/** A date of a tool input as {@link parseDate} read it. */
+type ParsedDate = ReturnType<typeof parseDate>;
+
+/** The dates of one task. */
+type TaskDates = Record<"date_due" | "date_started", ParsedDate>;
+
+/** The dates of one project. */
+type ProjectDates = Record<"start_date" | "end_date", ParsedDate>;
+
+/** The timezone the user sees dates in, and how an instant is written in it. */
+interface DateZone {
+  timeZone: string;
+  format: (epochSeconds: number) => string;
+}
+
+/** Whether one of `dates` is a date to store, not one that is left out or cleared. */
+function hasDate(dates: readonly TaskDates[]): boolean {
+  return dates.some((d) => (d.date_due ?? d.date_started ?? null) !== null);
+}
+
+/** @throws {ValidationError} for a date that cannot be read. */
+function parseTaskDates(input: { date_due?: DateInput | undefined; date_started?: DateInput | undefined }): TaskDates {
+  return {
+    date_due: parseDate(input.date_due, "date_due"),
+    date_started: parseDate(input.date_started, "date_started"),
+  };
+}
+
+/** @throws {ValidationError} for a date that cannot be read. */
+function parseProjectDates(input: { start_date?: DateInput | undefined; end_date?: DateInput | undefined }): ProjectDates {
+  return {
+    start_date: parseDate(input.start_date, "start_date"),
+    end_date: parseDate(input.end_date, "end_date"),
+  };
+}
+
+/**
+ * A date as Kanboard's wall clock, `YYYY-MM-DD HH:MM`; `undefined` leaves the
+ * field out. `noDate` stands for `null`: `""` clears the field in an update.
+ */
+function dateParam(date: ParsedDate, zone: DateZone | undefined, noDate?: ""): string | undefined {
+  return typeof date === "number" ? zone?.format(date) : date === null ? noDate : date;
+}
+
+/** The dates of a task as Kanboard's API takes them, see {@link dateParam}. */
+function taskDateParams(
+  dates: TaskDates,
+  zone: DateZone | undefined,
+  noDate?: "",
+): Record<keyof TaskDates, string | undefined> {
+  return {
+    date_due: dateParam(dates.date_due, zone, noDate),
+    date_started: dateParam(dates.date_started, zone, noDate),
+  };
+}
+
+/** The dates of a project as Kanboard's API takes them: the days of {@link dateParam}, without the time. */
+function projectDateParams(
+  dates: ProjectDates,
+  zone: DateZone | undefined,
+  noDate?: "",
+): Record<keyof ProjectDates, string | undefined> {
+  const day = (date: ParsedDate): string | undefined => dateParam(date, zone, noDate)?.split(" ")[0];
+  return { start_date: day(dates.start_date), end_date: day(dates.end_date) };
+}
+
+/** The error of a write that went through although its dates may be off; `failed` is what did not go through. */
+function taskDatesMayBeOff(method: string, written: string, failed: BatchCreateTasksResult["failed"] = []): KanboardApiError {
+  return new KanboardApiError(
+    method,
+    `${written}, but Kanboard did not confirm the timezone the dates were converted to, so a date may be off. ` +
+      "Do not repeat the call: read what was written with get_task, and correct a wrong date with update_task." +
+      (failed.length > 0 ? ` Failed: ${describeFailures(failed)}.` : ""),
+  );
+}
+
+// Together with the ids of the tasks that were written, this ordinarily stays below the 4 096 characters at which the
+// HTTP transport cuts an error text; titles that need much escaping can exceed it, and then the end is cut.
+const MAX_FAILURES_NAMED = 20;
+const MAX_FAILURE_TITLE = 50;
+const MAX_FAILURE_MESSAGE = 80;
+
+/** The first `max` characters of `text`, and `…` when there are more. */
+function shortened(text: string, max: number): string {
+  const characters = Array.from(text); // whole characters, not halves of a surrogate pair
+  return characters.length > max ? `${characters.slice(0, max).join("")}…` : text;
+}
+
+/** `index 1 "Title": message; …`: the first {@link MAX_FAILURES_NAMED} failures, and how many more there are. */
+function describeFailures(failed: BatchCreateTasksResult["failed"]): string {
+  const named = failed
+    .slice(0, MAX_FAILURES_NAMED)
+    .map(
+      ({ index, title, error }) =>
+        `index ${String(index)} ${JSON.stringify(shortened(title, MAX_FAILURE_TITLE))}: ${shortened(error.message, MAX_FAILURE_MESSAGE)}`,
+    );
+  const more = failed.length - named.length;
+  return [...named, ...(more > 0 ? [`and ${String(more)} more`] : [])].join("; ");
+}
+
+/**
+ * `err` of a batch, as the error of `method`: the API client names the first
+ * item of a batch, which for a write with a date is `getTimezone`.
+ */
+function asErrorOf(method: string, err: unknown): unknown {
+  if (!KanboardApiError.is(err)) return err;
+  const { message } = err;
+  const opts = {
+    cause: err.cause,
+    ...(err.code === undefined ? {} : { code: err.code }),
+    ...(err.retryAfter === undefined ? {} : { retryAfter: err.retryAfter }),
+  };
+  if (TimeoutError.is(err)) return new TimeoutError(method, message, opts);
+  if (AuthError.is(err)) return new AuthError(method, message, opts);
+  return new KanboardApiError(method, message, opts);
+}
+
 const ABSOLUTE_HTTP_URL = /^https?:\/\//i;
 
 /** Kanboard's task URL when absolute, else the task view built from `base`. */
@@ -467,7 +593,9 @@ function absoluteProjectUrl(base: string, url: ProjectUrl, projectId: number): P
 /**
  * Decode a mutation response.
  * - false → KanboardApiError
- * - number → returned as-is (e.g. new entity id)
+ * - 0 → KanboardApiError: Kanboard answers it for a row it did not store,
+ *   e.g. a task in a column that does not exist
+ * - another number → returned as-is (e.g. new entity id)
  * - true → undefined (void success)
  */
 function decodeMutation(method: string, raw: unknown): number | undefined {
@@ -476,6 +604,10 @@ function decodeMutation(method: string, raw: unknown): number | undefined {
       method,
       `${method} failed (Kanboard returned false — pre-validate inputs)`,
     );
+  }
+
+  if (raw === 0) {
+    throw new KanboardApiError(method, `${method} failed (Kanboard returned 0: nothing was created)`);
   }
 
   if (typeof raw === "number") {
@@ -688,8 +820,9 @@ export class KanboardHandler {
   }
 
   /**
-   * Creates a new project.
+   * Creates a new project. A date that is `null` is left out.
    * @returns The numeric `project_id` of the new project.
+   * @throws {ValidationError} for a date that cannot be read.
    * @throws {KanboardApiError} when Kanboard returns false.
    */
   public async createProject(input: {
@@ -697,11 +830,13 @@ export class KanboardHandler {
     description?: string | undefined;
     identifier?: string | undefined;
     owner_id?: number | undefined;
-    start_date?: number | string | undefined;
-    end_date?: number | string | undefined;
+    start_date?: DateInput | undefined;
+    end_date?: DateInput | undefined;
     email?: string | undefined;
   }): Promise<number> {
-    const raw = await this.#apiClient.call("createProject", input);
+    const dates = parseProjectDates(input);
+    const zone = await this.#dateZone(Object.values(dates));
+    const raw = await this.#apiClient.call("createProject", { ...input, ...projectDateParams(dates, zone) });
     this.#logger.debug({ method: "createProject" }, "createProject OK");
     const id = decodeMutation("createProject", raw);
     if (id === undefined) {
@@ -711,7 +846,8 @@ export class KanboardHandler {
   }
 
   /**
-   * Updates an existing project (partial update).
+   * Updates an existing project (partial update). A date that is `null` is cleared.
+   * @throws {ValidationError} for a date that cannot be read.
    * @throws {KanboardApiError} when Kanboard returns false.
    */
   public async updateProject(input: {
@@ -720,11 +856,13 @@ export class KanboardHandler {
     description?: string | undefined;
     identifier?: string | undefined;
     owner_id?: number | undefined;
-    start_date?: number | string | undefined;
-    end_date?: number | string | undefined;
+    start_date?: DateInput | undefined;
+    end_date?: DateInput | undefined;
     email?: string | undefined;
   }): Promise<void> {
-    const raw = await this.#apiClient.call("updateProject", input);
+    const dates = parseProjectDates(input);
+    const zone = await this.#dateZone(Object.values(dates));
+    const raw = await this.#apiClient.call("updateProject", { ...input, ...projectDateParams(dates, zone, "") });
     this.#logger.debug({ method: "updateProject" }, "updateProject OK");
     decodeMutation("updateProject", raw);
   }
@@ -771,18 +909,93 @@ export class KanboardHandler {
     return this.#withTaskUrl(decodeGetSingle<Task>("getTask", raw, TaskSchema, this.#logger));
   }
 
+  // Kanboard takes the dates of a task as wall-clock strings, and reads them in PHP's current timezone. For the
+  // first call of a request that is the application's timezone (it is set before the user is known), for every later
+  // item of a batch the one `getTimezone` answers: the user's own, else the application's. That is the timezone the
+  // user sees in Kanboard, so every write with a date goes in a batch that starts with `getTimezone`. A date without
+  // an offset is passed on as it is; only for an instant the timezone must be known before, to write it as such a string.
+  // The dates of a project are days that Kanboard stores as text, in no timezone: they need the timezone for an instant
+  // too, but no batch.
+
   /**
-   * Creates a new task.
+   * The timezone to write the instants among `dates` in; `undefined` when there is none, and then nothing is asked.
+   * @throws {KanboardApiError} when Kanboard's answer is no timezone. Nothing has been written then.
+   */
+  async #dateZone(dates: readonly ParsedDate[]): Promise<DateZone | undefined> {
+    if (!dates.some((date) => typeof date === "number")) return undefined;
+    const timeZone = await this.#apiClient.call<unknown>("getTimezone", undefined);
+    try {
+      if (typeof timeZone === "string" && timeZone !== "") return { timeZone, format: kanboardDateFormatter(timeZone) };
+    } catch {
+      // unknown to Intl: refused below
+    }
+    throw new KanboardApiError(
+      "getTimezone",
+      `Kanboard's timezone is not usable (${JSON.stringify(timeZone)}), so the date cannot be converted; nothing was written. ` +
+        "Pass the date without Z or offset to have it read as Kanboard's local time.",
+    );
+  }
+
+  /**
+   * Send `calls` (all of `method`) in one batch behind a `getTimezone`, so that Kanboard reads all their dates in the
+   * timezone that call answers. `confirmed` is whether it is `zone`, the one instants were converted to; without
+   * instants there is no `zone`, and the answer does not matter.
+   */
+  async #batchBehindTimezone(
+    method: string,
+    calls: BatchCall[],
+    zone: DateZone | undefined,
+  ): Promise<{ results: BatchResult<unknown>[]; confirmed: boolean }> {
+    const first: BatchCall = { method: "getTimezone", params: {}, id: calls.length };
+    let answers: BatchResult<unknown>[];
+    try {
+      answers = await this.#apiClient.batch([first, ...calls]);
+    } catch (err) {
+      throw asErrorOf(method, err);
+    }
+    return {
+      results: answers.filter((answer) => answer.index !== first.id),
+      confirmed:
+        zone === undefined ||
+        answers.some((answer) => answer.index === first.id && answer.ok && answer.result === zone.timeZone),
+    };
+  }
+
+  /** Send one write of a task, in a batch only when it has a date, and decode its answer. */
+  async #writeTask(
+    method: string,
+    params: object,
+    dates: TaskDates,
+    zone: DateZone | undefined,
+  ): Promise<{ id: number | undefined; confirmed: boolean }> {
+    if (!hasDate([dates])) {
+      const raw = await this.#apiClient.call(method, params);
+      this.#logger.debug({ method }, `${method} OK`);
+      return { id: decodeMutation(method, raw), confirmed: true };
+    }
+    const { results, confirmed } = await this.#batchBehindTimezone(method, [{ method, params, id: 0 }], zone);
+    const [answer] = results;
+    if (answer === undefined) throw new KanboardApiError(method, `${method}: no answer in the batch response`);
+    if (!answer.ok) throw batchItemError(method, answer.error);
+    this.#logger.debug({ method }, `${method} OK`);
+    return { id: decodeMutation(method, answer.result), confirmed };
+  }
+
+  /**
+   * Creates a new task. A date that is `null` is left out.
    * @returns The numeric `task_id` of the new task.
+   * @throws {ValidationError} for a date that cannot be read.
    * @throws {KanboardApiError} when Kanboard returns false.
    */
   public async createTask(input: CreateTaskInput): Promise<number> {
-    const raw = await this.#apiClient.call("createTask", input);
-    this.#logger.debug({ method: "createTask" }, "createTask OK");
-    const id = decodeMutation("createTask", raw);
+    const dates = parseTaskDates(input);
+    const zone = await this.#dateZone(Object.values(dates));
+    const params = { ...input, ...taskDateParams(dates, zone) };
+    const { id, confirmed } = await this.#writeTask("createTask", params, dates, zone);
     if (id === undefined) {
       throw new KanboardApiError("createTask", "createTask returned true but expected a task_id");
     }
+    if (!confirmed) throw taskDatesMayBeOff("createTask", `Task ${String(id)} was written`);
     return id;
   }
 
@@ -791,15 +1004,18 @@ export class KanboardHandler {
    *
    * The MCP-facing input field is `task_id` (v0.3.0+); Kanboard's JSON-RPC
    * `updateTask` expects the wire param `id`, so we remap here at the
-   * transport boundary.
+   * transport boundary. A date that is `null` is cleared.
    *
+   * @throws {ValidationError} for a date that cannot be read.
    * @throws {KanboardApiError} when Kanboard returns false.
    */
   public async updateTask(input: UpdateTaskInput): Promise<void> {
     const { task_id, ...rest } = input;
-    const raw = await this.#apiClient.call("updateTask", { id: task_id, ...rest });
-    this.#logger.debug({ method: "updateTask" }, "updateTask OK");
-    decodeMutation("updateTask", raw);
+    const dates = parseTaskDates(input);
+    const zone = await this.#dateZone(Object.values(dates));
+    const params = { id: task_id, ...rest, ...taskDateParams(dates, zone, "") };
+    const { confirmed } = await this.#writeTask("updateTask", params, dates, zone);
+    if (!confirmed) throw taskDatesMayBeOff("updateTask", `Task ${String(task_id)} was written`);
   }
 
   /**
@@ -1032,6 +1248,10 @@ export class KanboardHandler {
    * The caller MUST pre-validate that `items.length` is in the range `[0, BATCH_TASK_CAP]`.
    * This method also enforces the cap defensively.
    *
+   * When a task has a date, the batch starts with a `getTimezone` item, which is not one of the tasks. If a date is
+   * an instant, that item does not confirm its timezone and tasks were created, the method throws, and names them and
+   * the tasks that failed.
+   *
    * @param projectId - Project id applied to every task.
    * @param items - Array of task creation inputs.
    * @returns Envelope with `created[]` and `failed[]`, indexed by original input position.
@@ -1051,6 +1271,10 @@ export class KanboardHandler {
       );
     }
 
+    const dates = items.map(parseTaskDates);
+    const zone = await this.#dateZone(dates.flatMap((d) => Object.values(d)));
+    const dateParams = dates.map((d) => taskDateParams(d, zone));
+
     // Build batch calls — use index as the id for alignment.
     // Map id → original input index (index IS the id here, but we build
     // the map explicitly for clarity and future-proofing).
@@ -1059,14 +1283,16 @@ export class KanboardHandler {
       idToIndex.set(index, index);
       return {
         method: "createTask",
-        params: { project_id: projectId, ...item },
+        params: { project_id: projectId, ...item, ...dateParams[index] },
         id: index,
       };
     });
 
     this.#logger.debug({ method: "createTasksBatch", count: items.length }, "batch starting");
 
-    const results = await this.#apiClient.batch(calls);
+    const { results, confirmed } = hasDate(dates)
+      ? await this.#batchBehindTimezone("createTask", calls, zone)
+      : { results: await this.#apiClient.batch(calls), confirmed: true };
 
     const created: BatchCreateTasksResult["created"] = [];
     const failed: BatchCreateTasksResult["failed"] = [];
@@ -1106,7 +1332,13 @@ export class KanboardHandler {
           failed.push({
             index: originalIndex,
             title,
-            error: { code: "API_ERROR", message: `Unexpected result type: ${typeof raw}` },
+            error: {
+              code: "API_ERROR",
+              message:
+                raw === 0
+                  ? "createTask returned 0: nothing was created"
+                  : `Unexpected result type: ${typeof raw}`,
+            },
           });
         }
       } else {
@@ -1130,6 +1362,12 @@ export class KanboardHandler {
       { method: "createTasksBatch", createdCount: created.length, failedCount: failed.length },
       "batch complete",
     );
+
+    if (!confirmed && created.length > 0) {
+      const ids = created.map((task) => String(task.task_id)).join(", ");
+      const count = `${String(created.length)} of ${String(items.length)} tasks`;
+      throw taskDatesMayBeOff("createTask", `${count} were written (id ${ids})`, failed);
+    }
 
     return { created, failed };
   }
@@ -1361,6 +1599,15 @@ export class KanboardHandler {
     const raw = await this.#apiClient.call("getAllCategories", { project_id: projectId });
     this.#logger.debug({ method: "getAllCategories" }, "getAllCategories OK");
     return decodeGetList("getAllCategories", raw, CategorySchema, this.#logger);
+  }
+
+  /**
+   * Returns the tags defined in a project. Kanboard's global tags are not in it.
+   */
+  public async getTagsByProject(projectId: number): Promise<Tag[]> {
+    const raw = await this.#apiClient.call("getTagsByProject", { project_id: projectId });
+    this.#logger.debug({ method: "getTagsByProject" }, "getTagsByProject OK");
+    return decodeGetList("getTagsByProject", raw, TagSchema, this.#logger);
   }
 
   /**

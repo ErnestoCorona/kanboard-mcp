@@ -12,11 +12,13 @@
  * - Zod: extra fields rejected (.strict())
  * - Zod: title required and min length 1
  * - handler error propagated
+ *
+ * Dates: task-dates.test.ts.
  */
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { createTaskTool } from "../../../src/tools/create-task.js";
-import { KanboardApiError, ValidationError } from "../../../src/shared/errors.js";
+import { KanboardApiError } from "../../../src/shared/errors.js";
 import type { KanboardHandler } from "../../../src/handler/kanboard.js";
 import type { Resolvers } from "../../../src/handler/resolvers.js";
 import type { CreateTaskInput } from "../../../src/handler/kanboard.js";
@@ -197,69 +199,5 @@ describe("create_task — handler error propagation", () => {
     await expect(
       createTaskTool.handler({ title: "Failing task" }, deps),
     ).rejects.toBeInstanceOf(KanboardApiError);
-  });
-});
-
-describe("create_task — date ISO→epoch conversion", () => {
-  it("converts ISO 8601 date_due string to epoch seconds before calling handler", async () => {
-    const { deps, createTaskMock } = buildDeps({ createTaskResult: 200 });
-    const isoDate = "2026-06-01T00:00:00.000Z";
-    const expectedEpoch = Math.floor(new Date(isoDate).getTime() / 1000);
-
-    await createTaskTool.handler({ title: "Task with due date", date_due: isoDate }, deps);
-
-    const callArgs = createTaskMock.mock.calls[0]?.[0] as CreateTaskInput | undefined;
-    expect(callArgs?.date_due).toBe(expectedEpoch);
-    expect(typeof callArgs?.date_due).toBe("number");
-  });
-
-  it("converts ISO 8601 date_started string to epoch seconds before calling handler", async () => {
-    const { deps, createTaskMock } = buildDeps({ createTaskResult: 201 });
-    const isoDate = "2026-05-01T08:00:00.000Z";
-    const expectedEpoch = Math.floor(new Date(isoDate).getTime() / 1000);
-
-    await createTaskTool.handler({ title: "Task with start date", date_started: isoDate }, deps);
-
-    const callArgs = createTaskMock.mock.calls[0]?.[0] as CreateTaskInput | undefined;
-    expect(callArgs?.date_started).toBe(expectedEpoch);
-    expect(typeof callArgs?.date_started).toBe("number");
-  });
-
-  it("passes epoch number date_due through unchanged", async () => {
-    const { deps, createTaskMock } = buildDeps({ createTaskResult: 202 });
-    const epochSeconds = 1780185600;
-
-    await createTaskTool.handler({ title: "Task epoch due", date_due: epochSeconds }, deps);
-
-    const callArgs = createTaskMock.mock.calls[0]?.[0] as CreateTaskInput | undefined;
-    expect(callArgs?.date_due).toBe(epochSeconds);
-  });
-
-  it("passes epoch number date_started through unchanged", async () => {
-    const { deps, createTaskMock } = buildDeps({ createTaskResult: 203 });
-    const epochSeconds = 1746086400;
-
-    await createTaskTool.handler({ title: "Task epoch started", date_started: epochSeconds }, deps);
-
-    const callArgs = createTaskMock.mock.calls[0]?.[0] as CreateTaskInput | undefined;
-    expect(callArgs?.date_started).toBe(epochSeconds);
-  });
-
-  it("passes null date_due through as undefined (omits field)", async () => {
-    const { deps, createTaskMock } = buildDeps({ createTaskResult: 204 });
-
-    await createTaskTool.handler({ title: "Task null due", date_due: null }, deps);
-
-    const callArgs = createTaskMock.mock.calls[0]?.[0] as CreateTaskInput | undefined;
-    // null → isoToEpoch returns null → ?? undefined → field is undefined
-    expect(callArgs?.date_due).toBeUndefined();
-  });
-
-  it("throws ValidationError for invalid date_due string", async () => {
-    const { deps } = buildDeps();
-
-    await expect(
-      createTaskTool.handler({ title: "Bad date task", date_due: "not-a-date" }, deps),
-    ).rejects.toBeInstanceOf(ValidationError);
   });
 });

@@ -26,6 +26,7 @@ import { listProjectUsersTool } from "../../../src/tools/list-project-users.js";
 import { listProjectsTool } from "../../../src/tools/list-projects.js";
 import { listSubtasksTool } from "../../../src/tools/list-subtasks.js";
 import { listSwimlanesTool } from "../../../src/tools/list-swimlanes.js";
+import { listTagsTool } from "../../../src/tools/list-tags.js";
 import { listTasksTool } from "../../../src/tools/list-tasks.js";
 import { searchTasksTool } from "../../../src/tools/search-tasks.js";
 import { getTaskTool } from "../../../src/tools/get-task.js";
@@ -115,6 +116,14 @@ const CASES: Case[] = [
     httpDefault: 100,
     input: { project_id: 12 },
     deps: fnDeps("getAllCategories", (i) => ({ id: i + 1, name: `Cat${String(i)}` })),
+    idOf: byId,
+  },
+  {
+    tool: asList(listTagsTool),
+    key: "tags",
+    httpDefault: 100,
+    input: { project_id: 12 },
+    deps: fnDeps("getTagsByProject", (i) => ({ id: i + 1, name: `Tag${String(i)}` })),
     idOf: byId,
   },
   {

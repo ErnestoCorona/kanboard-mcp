@@ -5,7 +5,8 @@
  * Zod schemas live in `src/schemas/` (Batch A.2).
  *
  * Date fields are ISO 8601 strings after normalization (epoch → ISO
- * conversion happens in the schema layer, not here).
+ * conversion happens in the schema layer, not here). Those of a project are
+ * days, `YYYY-MM-DD`.
  *
  * Nullable FK fields (category_id, swimlane_id, owner_id, etc.) are
  * `number | null` — the "0" / "" Kanboard sentinel is coerced to null
@@ -74,6 +75,17 @@ export type BatchResult<T> =
   | { ok: false; index: number; error: { code: number; message: string } };
 
 // ---------------------------------------------------------------------------
+// Dates (input)
+// ---------------------------------------------------------------------------
+
+/**
+ * A date of a task or a project as the tools take it: an ISO 8601 string, epoch
+ * seconds, or `null` for no date. The handler turns it into what Kanboard's API
+ * takes.
+ */
+export type DateInput = string | number | null;
+
+// ---------------------------------------------------------------------------
 // Batch create tasks types
 // ---------------------------------------------------------------------------
 
@@ -89,14 +101,12 @@ export interface BatchCreateTasksItem {
   category_id?: number | undefined;
   swimlane_id?: number | undefined;
   color_id?: string | undefined;
-  /** Unix epoch seconds — already converted from ISO 8601 input by the tool layer. */
-  date_due?: number | undefined;
+  date_due?: DateInput | undefined;
   score?: number | undefined;
   priority?: number | undefined;
   reference?: string | undefined;
   tags?: string[] | undefined;
-  /** Unix epoch seconds — already converted from ISO 8601 input by the tool layer. */
-  date_started?: number | undefined;
+  date_started?: DateInput | undefined;
   creator_id?: number | undefined;
 }
 
@@ -154,7 +164,9 @@ export interface Project {
   owner_id: number | null;
   default_swimlane: string;
   show_default_swimlane: boolean;
+  /** `YYYY-MM-DD` or null: a day, without a time or a timezone. */
   start_date: string | null;
+  /** `YYYY-MM-DD` or null: a day, without a time or a timezone. */
   end_date: string | null;
   /** Board and list URLs: absolute once returned by the handler. */
   url: ProjectUrl;
@@ -330,6 +342,18 @@ export interface Category {
   project_id: number;
   name: string;
   color_id: string;
+}
+
+/**
+ * Kanboard Tag entity: a tag defined in a project. The tags of a task are plain
+ * names ({@link Task.tags}).
+ */
+export interface Tag {
+  id: number;
+  project_id: number;
+  name: string;
+  /** `null` when the tag has no color. */
+  color_id: string | null;
 }
 
 /**

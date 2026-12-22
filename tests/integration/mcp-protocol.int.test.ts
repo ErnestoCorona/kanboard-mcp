@@ -31,6 +31,7 @@ import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { allTools } from "../../src/tools/index.js";
 
 // ---------------------------------------------------------------------------
 // Dist path resolution
@@ -201,8 +202,7 @@ describe("mcp-protocol — stdio round-trip", () => {
 
           const toolsResult = toolsListResp.result as { tools: { name: string }[] };
           expect(Array.isArray(toolsResult.tools)).toBe(true);
-          // 25 tools registered (per allTools array in src/tools/index.ts)
-          expect(toolsResult.tools.length).toBe(25);
+          expect(toolsResult.tools.length).toBe(allTools.length);
 
           // Spot-check: critical tools must be present.
           const toolNames = toolsResult.tools.map((t) => t.name);

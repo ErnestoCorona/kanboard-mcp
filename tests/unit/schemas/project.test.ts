@@ -39,16 +39,10 @@ describe("ProjectSchema — happy path", () => {
     expect(result.owner_id).toBe(7);
     expect(result.default_swimlane).toBe("Default swimlane");
     expect(result.show_default_swimlane).toBe(true);
-    expect(typeof result.start_date).toBe("string");
-    expect(result.start_date).toContain("T"); // ISO 8601
+    expect(result.start_date).toBe("2025-04-30");
     expect(result.end_date).toBeNull(); // "0" → null
     // A plain string (older Kanboard) becomes the board URL; the handler fills in the rest.
     expect(result.url).toEqual({ board: "https://kanboard.example.com/project/1", list: "" });
-  });
-
-  it("normalizes epoch start_date to ISO 8601", () => {
-    const result = ProjectSchema.parse(fullProjectFixture);
-    expect(result.start_date).toBe(new Date(1746000000 * 1000).toISOString());
   });
 
   it("normalizes end_date '0' → null", () => {
@@ -105,12 +99,14 @@ describe("ProjectSchema — date edge cases", () => {
     expect(result.start_date).toBeNull();
   });
 
-  it("valid epoch start_date produces ISO string", () => {
-    const result = ProjectSchema.parse({
-      ...fullProjectFixture,
-      start_date: "1746000000",
-    });
-    expect(result.start_date).toBe(new Date(1746000000 * 1000).toISOString());
+  it("a day is kept as it is", () => {
+    const result = ProjectSchema.parse({ ...fullProjectFixture, start_date: "2026-11-30" });
+    expect(result.start_date).toBe("2026-11-30");
+  });
+
+  it("epoch seconds, stored by kanboard-mcp up to 0.4.1, become their UTC day", () => {
+    const result = ProjectSchema.parse({ ...fullProjectFixture, start_date: "1746000000" });
+    expect(result.start_date).toBe("2025-04-30");
   });
 });
 

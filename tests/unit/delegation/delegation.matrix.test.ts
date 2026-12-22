@@ -175,6 +175,7 @@ const MATRIX: Record<string, Row> = {
   list_projects: { own: [{ args: {}, shows: ALPHA_NAME }], foreign: [], roundTrips: 1 },
   list_subtasks: taskRow("step of 101 ALPHA-OPEN", 1),
   list_swimlanes: projectRow("Swimlane of Alpha ALPHA-OPEN", 2),
+  list_tags: projectRow("Tag of Alpha ALPHA-OPEN", 2),
   list_tasks: {
     ...projectRow("task 101 ALPHA-OPEN", 3),
     own: [
@@ -367,6 +368,20 @@ describe("the visible projects (S29)", () => {
     if (anna !== undefined) anna.role = "app-admin";
 
     expect(ids(await h.callTool(FOR_ANNA, "list_projects"), "projects")).toEqual([P1]);
+  });
+
+  it("the dates of a project are days, also what earlier versions stored as epoch seconds", async () => {
+    const stored = { start_date: "2026-11-30", end_date: "1795996800" };
+    h.fake.rewrite = (call, result) => {
+      if (call.method === "getMyProjects") return (result as object[]).map((row) => ({ ...row, ...stored }));
+      return call.method.startsWith("getProjectBy") ? { ...(result as object), ...stored } : result;
+    };
+    const project = { id: P1, start_date: "2026-11-30", end_date: "2026-11-30" };
+
+    expect((await h.callTool(FOR_ANNA, "list_projects")).structured).toMatchObject({ projects: [project] });
+    for (const by of [{ project_id: P1 }, { project_identifier: "ALPHA" }, { project_name: ALPHA_NAME }]) {
+      expect((await h.callTool(FOR_ANNA, "get_project", by)).structured).toMatchObject({ project });
+    }
   });
 });
 
@@ -726,6 +741,7 @@ describe("a row of another project fails the call (design section 5)", () => {
     ["search_tasks", "searchTasks", { project_id: P1, query: "status:open" }],
     ["list_columns", "getColumns", { project_id: P1 }],
     ["list_categories", "getAllCategories", { project_id: P1 }],
+    ["list_tags", "getTagsByProject", { project_id: P1 }],
     ["list_swimlanes", "getActiveSwimlanes", { project_id: P1 }],
     ["list_overdue_tasks", "getOverdueTasksByProject", { scope: "project", project_id: P1 }],
     ["list_overdue_tasks", "getOverdueTasksByProject", { scope: "all" }],

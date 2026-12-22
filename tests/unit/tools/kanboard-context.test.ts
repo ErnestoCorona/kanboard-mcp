@@ -18,7 +18,7 @@
  * - yaml with all defaults → full defaults returned
  * - yaml with project_identifier → getProjectByIdentifier called
  * - yaml with project_identifier → ConfigError wraps NotFoundError (hint mentions yaml path)
- * - explicit project_id + yaml present → explicit wins; yaml defaults merged; getProjectById called once
+ * - explicit project + yaml present → explicit wins; yaml defaults only for the project of the yaml
  * - no explicit AND no yaml → ConfigError with actionable message
  * - Cache hit: same cwd + same source → only one getProjectById call (FR-30: validate once per process)
  * - _clearProjectContextCache forces re-resolution and re-validation
@@ -182,32 +182,6 @@ describe("resolveProjectContext — explicit project_id (FR-30 validation)", () 
       // Hint should mention this came from the argument
       expect(caughtError.message).toMatch(/project_id argument|passed as project_id/i);
     }
-  });
-
-  it("merges yaml defaults when yaml is present in cwd tree", async () => {
-    const cwd = tmpDir();
-    writeYaml(
-      cwd,
-      [
-        "project_id: 5",
-        "default_swimlane_id: 2",
-        "default_column_id: 3",
-        "default_owner_id: 7",
-        "default_category_id: 1",
-      ].join("\n"),
-    );
-
-    const { handler } = buildMockHandler();
-
-    // Explicit id wins but yaml defaults are still merged.
-    const result = await resolveProjectContext(handler, { explicitProjectId: 999, cwd });
-
-    expect(result.projectId).toBe(999);
-    expect(result.yamlPath).not.toBeNull();
-    expect(result.defaults.swimlaneId).toBe(2);
-    expect(result.defaults.columnId).toBe(3);
-    expect(result.defaults.ownerId).toBe(7);
-    expect(result.defaults.categoryId).toBe(1);
   });
 });
 
@@ -399,27 +373,52 @@ describe("resolveProjectContext — yaml project_identifier", () => {
 });
 
 // ---------------------------------------------------------------------------
-// 7. explicit + yaml — explicit wins, yaml defaults still merged
+// 7. explicit + yaml — the yaml defaults belong to the project of the yaml
 // ---------------------------------------------------------------------------
 
-describe("resolveProjectContext — explicit project_id with yaml present", () => {
-  it("explicit id wins; yaml defaults are still merged into the result", async () => {
+describe("resolveProjectContext — explicit project with yaml present", () => {
+  const DEFAULTS = "default_column_id: 3\ndefault_swimlane_id: 9\ndefault_owner_id: 4\ndefault_category_id: 6";
+  const ALL = { columnId: 3, swimlaneId: 9, ownerId: 4, categoryId: 6 };
+  const project = (id: number, identifier: string): Project => ({ ...FAKE_PROJECT, id, identifier });
+
+  it.each([
+    ["project_id, yaml by id", "project_id: 5", { explicitProjectId: 5 }],
+    ["project_id, yaml by identifier", "project_identifier: MOBILE", { explicitProjectId: 5 }],
+    ["project_id, yaml by identifier in another case", "project_identifier: mobile", { explicitProjectId: 5 }],
+    ["project_identifier, yaml by id", "project_id: 5", { explicitProjectIdentifier: "MOBILE" }],
+    ["project_identifier, yaml by identifier", "project_identifier: MOBILE", { explicitProjectIdentifier: "MOBILE" }],
+  ])("the project of the yaml gets its defaults: %s", async (_name, line, explicit) => {
     const cwd = tmpDir();
-    const yamlFile = writeYaml(
-      cwd,
-      ["project_id: 5", "default_swimlane_id: 9"].join("\n"),
-    );
-    const { handler, getProjectByIdentifierMock, getProjectByIdMock } = buildMockHandler();
+    const yamlPath = writeYaml(cwd, `${line}\n${DEFAULTS}`);
+    const same = project(5, "MOBILE");
+    const { handler } = buildMockHandler({ getProjectByIdResult: same, getProjectByIdentifierResult: same });
+
+    expect(await resolveProjectContext(handler, { ...explicit, cwd })).toEqual({ projectId: 5, yamlPath, defaults: ALL });
+  });
+
+  it.each([
+    ["project_id, yaml by id", "project_id: 5", { explicitProjectId: 100 }],
+    ["project_id, yaml by identifier", "project_identifier: MOBILE", { explicitProjectId: 100 }],
+    ["project_identifier, yaml by id", "project_id: 5", { explicitProjectIdentifier: "OTHER" }],
+    ["project_identifier, yaml by identifier", "project_identifier: MOBILE", { explicitProjectIdentifier: "OTHER" }],
+  ])("another project gets none of them: %s", async (_name, line, explicit) => {
+    const cwd = tmpDir();
+    writeYaml(cwd, `${line}\n${DEFAULTS}`);
+    const other = project(100, "OTHER");
+    const { handler } = buildMockHandler({ getProjectByIdResult: other, getProjectByIdentifierResult: other });
+
+    expect(await resolveProjectContext(handler, { ...explicit, cwd })).toEqual({ projectId: 100, yamlPath: null, defaults: {} });
+  });
+
+  it("a project without an identifier gets none either", async () => {
+    const cwd = tmpDir();
+    writeYaml(cwd, `project_identifier: MOBILE\n${DEFAULTS}`);
+    const { handler, getProjectByIdMock } = buildMockHandler({ getProjectByIdResult: project(100, "") });
 
     const result = await resolveProjectContext(handler, { explicitProjectId: 100, cwd });
 
-    expect(result.projectId).toBe(100); // explicit wins
-    expect(result.yamlPath).toBe(yamlFile); // yaml still referenced
-    expect(result.defaults.swimlaneId).toBe(9); // defaults merged
-    expect(getProjectByIdentifierMock).not.toHaveBeenCalled();
-    // getProjectById called once to validate explicit id
+    expect(result).toEqual({ projectId: 100, yamlPath: null, defaults: {} });
     expect(getProjectByIdMock).toHaveBeenCalledOnce();
-    expect(getProjectByIdMock).toHaveBeenCalledWith(100);
   });
 });
 
@@ -547,11 +546,11 @@ describe("resolveProjectContext — localConfig: true keeps the default behaviou
     const yamlPath = writeYaml(cwd, ["project_id: 5", "default_column_id: 3"].join("\n"));
     const { handler, getProjectByIdMock } = buildMockHandler();
 
-    const first = await resolveProjectContext(handler, { explicitProjectId: 7, cwd, localConfig: true });
-    const second = await resolveProjectContext(handler, { explicitProjectId: 7, cwd, localConfig: true });
+    const first = await resolveProjectContext(handler, { explicitProjectId: 5, cwd, localConfig: true });
+    const second = await resolveProjectContext(handler, { explicitProjectId: 5, cwd, localConfig: true });
 
     expect(first).toBe(second);
-    expect(first).toEqual({ projectId: 7, yamlPath, defaults: { columnId: 3 } });
+    expect(first).toEqual({ projectId: 5, yamlPath, defaults: { columnId: 3 } });
     expect(getProjectByIdMock).toHaveBeenCalledOnce();
   });
 

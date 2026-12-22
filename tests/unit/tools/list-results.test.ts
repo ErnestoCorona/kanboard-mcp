@@ -5,8 +5,8 @@
  *   Kanboard API (fake-api-client.ts): no `token` anywhere (also not inside the
  *   `url.public_board` / feed URLs Kanboard adds for public projects), absolute
  *   board/list URLs, limit/offset/total on list_projects.
- * - list_columns, list_categories, list_swimlanes, list_project_users and
- *   list_subtasks keep their previous result key and add total/limit/offset
+ * - list_columns, list_categories, list_tags, list_swimlanes, list_project_users
+ *   and list_subtasks keep their previous result key and add total/limit/offset
  *   (default 100 with HTTP deps, `pageByDefault: true`; max 100); the text
  *   content is the JSON of the structured result. Stdio defaults: default-paging.test.ts.
  */
@@ -16,6 +16,7 @@ import { listProjectsTool } from "../../../src/tools/list-projects.js";
 import { getProjectTool } from "../../../src/tools/get-project.js";
 import { listColumnsTool } from "../../../src/tools/list-columns.js";
 import { listCategoriesTool } from "../../../src/tools/list-categories.js";
+import { listTagsTool } from "../../../src/tools/list-tags.js";
 import { listSwimlanesTool } from "../../../src/tools/list-swimlanes.js";
 import { listProjectUsersTool } from "../../../src/tools/list-project-users.js";
 import { listSubtasksTool } from "../../../src/tools/list-subtasks.js";
@@ -171,6 +172,15 @@ const CASES: ListCase[] = [
     input: { project_id: 12 },
     extra: {},
     item: (i) => ({ id: i + 1, project_id: 12, name: `Cat${String(i)}`, color_id: "" }),
+  },
+  {
+    name: "list_tags",
+    tool: listTagsTool,
+    method: "getTagsByProject",
+    key: "tags",
+    input: { project_id: 12 },
+    extra: {},
+    item: (i) => ({ id: i + 1, project_id: 12, name: `Tag${String(i)}`, color_id: null }),
   },
   {
     name: "list_swimlanes",

@@ -395,6 +395,11 @@ function execute(data: AclData, caller: AclUser, method: string, params: Record<
       const project = requireProject(params["project_id"]);
       return [{ id: String(project.id * 10 + 1), project_id: String(project.id), name: `Category of ${project.name}`, color_id: "" }];
     }
+    case "getTagsByProject": {
+      // The project's own tags; Kanboard's global ones (project 0) are not in it.
+      const project = requireProject(params["project_id"]);
+      return [{ id: project.id * 10 + 1, name: `Tag of ${project.name}`, project_id: project.id, color_id: null }];
+    }
     case "getActiveSwimlanes": {
       const project = requireProject(params["project_id"]);
       return [{ id: String(project.id * 10 + 1), project_id: String(project.id), name: `Swimlane of ${project.name}`, description: "", position: "1", is_active: "1" }];

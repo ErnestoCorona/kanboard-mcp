@@ -86,6 +86,14 @@ describe("project access", () => {
     expect((await rpc(SERVICE, one("getProjectById", { project_id: P1 }))).status).toBe(200);
   });
 
+  it("getTagsByProject: the project's tags for any role in it (a Project Viewer too), 403 without one", async () => {
+    expect(await result(SERVICE, "getTagsByProject", { project_id: P1 })).toEqual([
+      { id: 11, name: "Tag of Alpha ALPHA-OPEN", project_id: P1, color_id: null },
+    ]);
+    expect((await rpc(SERVICE, one("getTagsByProject", { project_id: P4 }))).status).toBe(403);
+    expect((await rpc(ANNA, one("getTagsByProject", { project_id: P2 }))).status).toBe(403);
+  });
+
   it("has no administrator shortcut: an application administrator needs a role like anyone", async () => {
     expect((await rpc(ADMIN_SERVICE, one("getProjectById", { project_id: P2 }))).status).toBe(403);
   });

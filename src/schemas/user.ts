@@ -27,10 +27,10 @@ export const UserSchema = z
     // Primary key
     id: numericId,
 
-    // Core fields
+    // Core fields (null when never set)
     username: z.string(),
-    name: z.string().optional().default(""),
-    email: z.string().optional().default(""),
+    name: z.string().nullish().transform((value) => value ?? ""),
+    email: z.string().nullish().transform((value) => value ?? ""),
 
     // Role string: app-admin | app-manager | app-user
     role: z.string().optional().default("app-user"),
@@ -44,8 +44,8 @@ export const UserSchema = z
 
     // Permissively-included fields
     is_ldap_user: kanboardBoolean.optional(),
-    language: z.string().optional(),
-    timezone: z.string().optional(),
+    language: z.string().nullish(),
+    timezone: z.string().nullish(),
     disable_login_form: kanboardBoolean.optional(),
     twofactor_activated: kanboardBoolean.optional(),
     nb_failed_login: z.coerce.number().optional(),
@@ -56,7 +56,6 @@ export const UserSchema = z
     (data): User => ({
       id: data.id,
       username: data.username,
-      // Zod .default() guarantees these are defined
       name: data.name,
       email: data.email,
       role: data.role,

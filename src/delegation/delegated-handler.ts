@@ -77,6 +77,7 @@ export const DELEGATED_METHODS = [
   "searchTasks",
   "getColumns",
   "getAllCategories",
+  "getTagsByProject",
   "getActiveSwimlanes",
   "getProjectUsers",
   "getOverdueTasksByProject",
@@ -368,6 +369,9 @@ export function createDelegatedHandler(opts: DelegatedHandlerOptions): KanboardH
 
     getAllCategories: (projectId) =>
       rowsOfProject("getAllCategories", projectId, () => inner.getAllCategories(projectId)),
+
+    getTagsByProject: (projectId) =>
+      rowsOfProject("getTagsByProject", projectId, () => inner.getTagsByProject(projectId)),
 
     getActiveSwimlanes: (projectId) =>
       rowsOfProject("getActiveSwimlanes", projectId, () => inner.getActiveSwimlanes(projectId)),

@@ -13,7 +13,7 @@ Why it works this way: [Delegated identity](../explanation/delegated-identity.md
 | Turned on by | `KANBOARD_MCP_HTTP_DELEGATION=true` and `KANBOARD_MCP_HTTP_DELEGATE_USERS=<usernames>` |
 | Who may delegate | Only the usernames in `KANBOARD_MCP_HTTP_DELEGATE_USERS`, in exactly that spelling. Kanboard must confirm each as an active user with the application role "User" (`app-user`). |
 | The request | The service account's own `Authorization: Basic base64(<username>:<api_token>)` plus `X-Kanboard-On-Behalf-Of-User-Id: <user id>` |
-| Tools | The 13 read tools only, whatever `KANBOARD_MCP_READ_ONLY` says |
+| Tools | The 14 read tools only, whatever `KANBOARD_MCP_READ_ONLY` says |
 | What the person sees | The active projects of the service account in which Kanboard reports a role for the person (direct or through a group) |
 | Not visible | Answers exactly like "does not exist" (`NOT_FOUND`) |
 | No common project | `FORBIDDEN` on every tool call, never an empty list |
@@ -152,13 +152,13 @@ Why each of these: [Delegated identity](../explanation/delegated-identity.md#wha
 
 ## Tools in delegated mode
 
-A delegated request registers only the 13 read tools, whatever `KANBOARD_MCP_READ_ONLY` says. A call to any other tool answers `MCP error -32602: Tool <name> not found`, and nothing reaches Kanboard. `total`, paging and `all_projects` are computed after the filter, from visible projects only. Without `limit`, a list returns its HTTP default page.
+A delegated request registers only the 14 read tools, whatever `KANBOARD_MCP_READ_ONLY` says. A call to any other tool answers `MCP error -32602: Tool <name> not found`, and nothing reaches Kanboard. `total`, paging and `all_projects` are computed after the filter, from visible projects only. Without `limit`, a list returns its HTTP default page.
 
 | Tool | In delegated mode |
 |------|-------------------|
 | `list_projects` | The service account's projects that are in `visible` |
 | `get_project` | By `project_id`: a project outside `visible` is not found without asking Kanboard. By `project_identifier` / `project_name`: Kanboard is asked, then the project must be in `visible`. Anything else is `NOT_FOUND: Project not found.` |
-| `list_columns`, `list_swimlanes`, `list_categories` | The project must be in `visible`; every returned row must carry that project id, or the call fails |
+| `list_columns`, `list_swimlanes`, `list_categories`, `list_tags` | The project must be in `visible`; every returned row must carry that project id, or the call fails |
 | `list_project_users` | The project must be in `visible` (its rows carry no project id) |
 | `list_tasks` | The project must be in `visible`; every row must carry that project id |
 | `search_tasks` | One project: it must be in `visible`. `all_projects: true`: the visible projects, at most `KANBOARD_MCP_ALL_PROJECTS_MAX` (default 50; counted after the filter). A query that uses `me` is refused (see [Me](#me)). `assigned_to_me: true` keeps the tasks whose `owner_id` is the person's id |
@@ -226,7 +226,7 @@ What each tool then costs, in HTTP round trips to Kanboard:
 | Tool | Round trips |
 |------|-------------|
 | `list_projects`, `get_project`, `list_comments`, `list_subtasks` | 1 |
-| `list_columns`, `list_swimlanes`, `list_categories`, `list_project_users`, `get_task` | 2 |
+| `list_columns`, `list_swimlanes`, `list_categories`, `list_tags`, `list_project_users`, `get_task` | 2 |
 | `list_overdue_tasks` (`mine`, `all`) | 1 per 500 visible projects + 1 for the names of the page |
 | `list_tasks`, `search_tasks`, `list_my_tasks`, `list_overdue_tasks` (`project`) | 3 (2 for an empty page) |
 | `search_tasks` with `all_projects`, `list_my_tasks` without a project | 3 (2 for an empty page): `getMyProjects`, one batch with a `searchTasks` per visible project, the names of the page. Measured for 36 visible projects and a page of 25: 88 JSON-RPC calls on a cache hit (1 + 36 searches + 25 tags + 25 task lookups + 1 project's people), 126 on a miss (5 round trips); see [Tools reference, `list_my_tasks`](./tools.md#list_my_tasks) |
