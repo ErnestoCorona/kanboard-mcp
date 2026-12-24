@@ -25,7 +25,7 @@ The agent will typically:
 
 ## Why batching matters here
 
-Without batching, a 30-task import is 30 sequential HTTP calls — easily 5–15 seconds of latency, and 30 separate audit-log entries on the Kanboard side. With `create_tasks_batch`, it's **one** JSON-RPC 2.0 batch request, one TCP round-trip, and one logical operation — typically under 500 ms even on slow links.
+Without batching, a 30-task import is 30 sequential HTTP calls — 10 seconds or more over stdio, where the server [paces its requests](../explanation/retry-and-redaction.md#the-pace-over-stdio), and 30 separate audit-log entries on the Kanboard side. With `create_tasks_batch`, it's **one** JSON-RPC 2.0 batch request, one TCP round-trip, and one logical operation — typically under 500 ms even on slow links.
 
 The hard limit is **100 tasks per batch**. If your document has more, the agent will (or should) split into multiple batches automatically.
 

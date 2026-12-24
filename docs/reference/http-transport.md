@@ -279,7 +279,7 @@ These values are built in, except two: the number of requests in flight (`KANBOA
   - stdio is not limited: there the process serves one user, and reads whatever Kanboard answers.
 - **30 s to take an answer.** From the moment the server writes an answer, the client has 30 s to take all of it; after that the connection is closed. An answer nobody reads would otherwise keep its memory, its connection and its place among the requests in flight for as long as the client likes.
 - **A request ends with its client.** When the client closes the connection before it has its answer, the Kanboard call that is pending for it is cancelled, it is not retried, and no further Kanboard call is made for that request. A write that Kanboard had already received may still have happened.
-- There is no rate limiting. That is the reverse proxy's job.
+- There is no rate limiting. That is the reverse proxy's job. The [pace of stdio](../explanation/retry-and-redaction.md#the-pace-over-stdio) does not apply to HTTP.
 - **`413`.** A declared `Content-Length` above 1 MiB is refused without reading the body; a body without a declared length as soon as it passes the limit. The server then reads and discards the rest of the body for a bounded time (at most another 1 MiB, at most 5 s, and only while the client keeps sending) before it answers, so that the answer reaches the client. If the body ended within those bounds the connection stays open; otherwise the answer says `Connection: close` and the connection is cut.
 - **`Expect: 100-continue`** (curl sends it for a large body): the server sends `100 Continue` only after the method, `Origin`, `Authorization`, app-mode and delegation checks have passed. A refusal comes at once, before the client sends its body.
 

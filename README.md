@@ -6,12 +6,12 @@
 
 A [Model Context Protocol](https://modelcontextprotocol.io/) server that brings your [Kanboard](https://kanboard.org/) board into Claude Code, Claude Desktop, Cursor, Cline, Zed, and beyond — so your agent can read, plan, and update tasks the same way you would.
 
-**Typed, annotated tools · stdio and HTTP · JSON-RPC batching · Dual authentication · TypeScript strict · 3332 tests**
+**Typed, annotated tools · stdio and HTTP · JSON-RPC batching · Dual authentication · TypeScript strict · 3368 tests**
 
 [![npm version](https://img.shields.io/npm/v/@ernestocorona/kanboard-mcp.svg?color=cb3837&logo=npm)](https://www.npmjs.com/package/@ernestocorona/kanboard-mcp)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
 [![Node.js >=22](https://img.shields.io/badge/node-%3E%3D22-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
-[![Tests](https://img.shields.io/badge/tests-3332%20passing-brightgreen.svg)](#development)
+[![Tests](https://img.shields.io/badge/tests-3368%20passing-brightgreen.svg)](#development)
 [![TypeScript Strict](https://img.shields.io/badge/typescript-strict-3178c6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![MCP Compatible](https://img.shields.io/badge/MCP-compatible-7c3aed)](https://modelcontextprotocol.io/)
 
@@ -56,8 +56,8 @@ The same flow works for every kind of board work — pulling overdue tasks, open
 - **Walk-up project resolver** (stdio) — drop one `.kanboard.yaml` at your repo root, every tool auto-resolves the project context. Switch repos, your agent switches boards.
 - **Zero runtime HTTP dependencies** — native Node 22 `fetch`, 4 production deps total. Audit surface is intentionally tiny.
 - **Pino structured logging with automatic secret redaction** — token values never reach stdout, stderr, or any log line, at any log level.
-- **TypeScript strict mode** + **3332 unit tests** across 120 test files. Integration suite gated against accidental writes to non-sandbox projects.
-- **Smart retries for reads only** — idempotent calls retry transparently on transient HTTP failures (429 / 502 / 503 / 504); mutations never retry.
+- **TypeScript strict mode** + **3368 unit tests** across 122 test files. Integration suite gated against accidental writes to non-sandbox projects.
+- **Smart retries for reads only** — idempotent calls retry transparently on transient HTTP failures (429 / 502 / 503 / 504); mutations never retry. Over stdio every request, retries included, keeps to a [pace that spares Kanboard](./docs/explanation/retry-and-redaction.md#the-pace-over-stdio): 4 at a time, 20 without waiting and then one per second, and none for a while after several errors.
 - **Hard per-request timeouts** — every JSON-RPC call runs under `AbortSignal.timeout()` (default 15 s, configurable via `KANBOARD_TIMEOUT_MS`). Requests cannot hang the agent indefinitely — slow or unresponsive backends surface as a `TIMEOUT` tool result your agent can recover from.
 - **Debuggable from day one** — speaks plain MCP over stdio, so the [official MCP Inspector](https://github.com/modelcontextprotocol/inspector) works out of the box. Inspect schemas, fire individual tool calls, watch JSON-RPC traffic in a browser UI. See [Debugging with MCP Inspector](./docs/how-to/debug-with-mcp-inspector.md).
 
@@ -102,6 +102,9 @@ Ask your agent: *"Using the kanboard server, list my projects."* It calls `list_
 | `AUTH_FAILED` | Wrong token, or a typo in the username |
 | `UPSTREAM_ERROR … Network error` | Wrong `KANBOARD_URL`, or Kanboard unreachable from your machine |
 | `CONFIG_ERROR` | A variable is missing or invalid; the text names it |
+| `RATE_LIMITED` | Too many calls at once, or several errors before it: the request was not sent, to spare Kanboard (stdio). Wait as long as the text says |
+
+Tell your agent to read one thing after another instead of making many calls at once, and to stop after several errors instead of going on: a server that protects itself can lock out your whole network.
 
 The package has no `selftest` command (the binary only takes `--transport` and `--read-only`). From a checkout of this repository, `npm run selftest` checks the same without a client:
 
@@ -414,7 +417,7 @@ npm install
 npm run typecheck       # tsc --noEmit (TypeScript strict mode)
 npm run lint            # ESLint flat config
 npm run lint:fix        # ESLint with auto-fix
-npm run test            # 3332 unit tests, no network (default for `npm test`)
+npm run test            # 3368 unit tests, no network (default for `npm test`)
 npm run test:int        # integration tests (requires .env + RUN_INTEGRATION=1)
 npm run build           # tsup ESM bundle → dist/
 npm run dev             # tsup watch mode

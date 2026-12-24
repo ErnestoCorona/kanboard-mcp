@@ -1,6 +1,6 @@
 # Retry and redaction
 
-Two design decisions that look small but are doing heavy lifting in the background: which HTTP failures we retry, and how we keep secrets out of logs. Both are about safety — retries protect data integrity, redaction protects credentials.
+Three design decisions that look small but are doing heavy lifting in the background: which HTTP failures we retry, how fast we ask Kanboard over stdio, and how we keep secrets out of logs. All three are about safety — the retry policy protects data integrity, the pace protects the server and your access to it, redaction protects credentials.
 
 ---
 
@@ -34,7 +34,7 @@ This is a deliberate cost: occasionally a transient blip will fail a write that 
 Retries on reads cover the most common transient failures:
 
 - `502 Bad Gateway`, `503 Service Unavailable`, `504 Gateway Timeout` — almost always temporary, often resolved within a second.
-- `429 Too Many Requests` — Kanboard or its proxy enforcing rate limits. Backing off is the right response.
+- `429 Too Many Requests` — Kanboard or its proxy enforcing rate limits. Backing off is the right response. Over HTTP that is the backoff below. Over stdio a 429 stops all requests for as long as `Retry-After` says ([the pace](#the-pace-over-stdio)): the retry waits for the end of a pause that is shorter than 30 seconds, and is refused with `RATE_LIMITED` otherwise.
 - Network errors (`ECONNRESET`, `ETIMEDOUT`, `ENOTFOUND` from a flaky DNS) — frequently transient.
 
 The retry strategy:
@@ -42,8 +42,51 @@ The retry strategy:
 - Up to **3 attempts** total (1 original + 2 retries).
 - **Backoff** of 300 ms, then 900 ms, then surrender (`RETRY_BACKOFF_MS` in `src/shared/constants.ts`).
 - **Never** triggered for 4xx (other than 429), 401, 403 — those are terminal.
+- Over stdio every attempt also waits for its turn in [the pace](#the-pace-over-stdio), so a retry can come later than the backoff says, or be refused.
 
 Three attempts is enough to cover the long tail of transient failures without making the user wait noticeably long for a permanent failure.
+
+## The pace over stdio
+
+Over stdio, all requests of one server process to Kanboard share one pace: a few at a time, not too many a minute, and none for a while when they fail. A request that would have to wait too long is refused with [`RATE_LIMITED`](../reference/errors.md#codes) and never sent.
+
+### Why it exists
+
+An agent can call many tools at once, and go on when they fail. On 2026-12-24 a session did both. After that, the server that runs Kanboard took no connection from the user's whole network any more. It was probably an automatic block, but the cause is not confirmed, and we do not know which rule was hit. So the limits below are a precaution; they are not derived from a known rule.
+
+### The limits
+
+| What | Limit | What happens then |
+|------|-------|-------------------|
+| Requests at the same time | 4, each until its answer has been read | The next one waits |
+| Requests without waiting | 20; one more is allowed every second, up to 20 again | The next one waits |
+| Failures in a row: no connection, no answer in time, HTTP 5xx | 5 | Nothing is sent for 1 minute, then a single request. If that one fails too, the next pause is twice as long, up to 10 minutes |
+| Refusals in a short time: HTTP 400, 401, 403, 404 | 6; one is forgotten every 20 seconds | Nothing is sent for 1 minute |
+| HTTP 429 | 1 | Nothing is sent for as long as `Retry-After` says, up to 10 minutes; for 1 minute when it says nothing usable |
+| Waiting for a turn | 30 seconds | The request is refused, at once when it is known to take that long |
+
+The limits are fixed: there is no setting for them. The start of a pause is logged with level `warn`.
+
+### What counts
+
+What counts is what a guard in front of Kanboard would see:
+
+- **One HTTP request**, whether it carries one JSON-RPC call or a batch of many. Every try of a read is a request of its own, so two reads that find Kanboard down are enough for the first pause.
+- **The HTTP status.** A JSON-RPC error inside HTTP 200 is an answer: neither a failure nor a refusal.
+- **An answer that can be read.** HTTP 200 with a body that breaks off or is not JSON is a failure.
+
+### Waiting, and not sending
+
+The wait of up to 30 seconds is per request, and a tool call can need several. It is not part of `KANBOARD_TIMEOUT_MS`: that time starts when the request is sent.
+
+A refused request is not sent later either. A write that goes out minutes later could happen after its caller has given up and tried again, and we would be back at the duplicate from [above](#the-problem-with-retrying-writes). For the same reason, requests that still wait when the server shuts down are not sent.
+
+### What it does not cover
+
+- **Several processes do not know of each other.** Every client that starts its own server has its own pace, and together they can ask more than one may.
+- **The HTTP transport has no pace.** Its callers would share it, and one could slow down all the others. Rate limiting is up to the reverse proxy there ([HTTP transport, Limits](../reference/http-transport.md#limits)).
+
+The pace is a safety net. It is better not to need it: read one thing after another instead of making many calls at once, and stop after several errors instead of going on.
 
 ## Redaction philosophy
 
@@ -103,6 +146,6 @@ For "this works locally but fails in CI" debugging, the canonical move is `LOG_L
 
 ## See also
 
-- [Errors reference](../reference/errors.md) for which errors trigger retries.
+- [Errors reference](../reference/errors.md) for which errors trigger retries, and for the text of `RATE_LIMITED`.
 - [The batch architecture](./the-batch-architecture.md) — batches inherit the same retry policy as their carrier request.
 - [Configuration reference](../reference/configuration.md) for `LOG_LEVEL` and other knobs.

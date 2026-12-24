@@ -33,12 +33,30 @@ There is no `structuredContent` on an error result.
 | `FORBIDDEN` | Kanboard refused the operation for an authenticated user (HTTP 403: no access to that project or procedure). With a personal token also a task or project id that does not exist: see [below](#a-task-or-project-that-does-not-exist). In [delegated mode](#delegated-mode): the account may not delegate, or the person shares no project with it. | No. |
 | `NOT_FOUND` | The entity does not exist, as far as Kanboard says so: a column name, a project identifier or name (which also covers a project the caller has no access to: see the note below), and with the application token a task or project id. In [delegated mode](#delegated-mode) also anything the person may not see. | No. |
 | `VALIDATION_ERROR` | The input was rejected before or by a tool check: a missing `project_id` / `project_identifier`, `confirm: true` missing on a destructive tool, mutually exclusive fields, a file over the size cap, a date that cannot be parsed, `all_projects` (and, over HTTP, `list_my_tasks` without a project) over more projects than `KANBOARD_MCP_ALL_PROJECTS_MAX` (default 50; 20 over stdio), `me` in a search in delegated mode. | No: fix the input. |
-| `UPSTREAM_ERROR` | Any other Kanboard failure: a JSON-RPC error response, a write that Kanboard answered with `false`, HTTP 404 of the JSON-RPC endpoint (wrong `KANBOARD_URL`), HTTP 429, HTTP 5xx, a network error, a malformed response. Over HTTP also a redirect of the Kanboard endpoint and an answer above the limits of the server (see the notes below). In delegated mode also a failed lookup of the person's projects, and a list whose tasks changed while it was read. | Reads are already retried (see below); after that, maybe later. |
+| `UPSTREAM_ERROR` | Any other Kanboard failure: a JSON-RPC error response, a write that Kanboard answered with `false`, HTTP 404 of the JSON-RPC endpoint (wrong `KANBOARD_URL`), HTTP 429 (Kanboard's own answer, not `RATE_LIMITED`), HTTP 5xx, a network error, a malformed response. Over HTTP also a redirect of the Kanboard endpoint and an answer above the limits of the server (see the notes below). In delegated mode also a failed lookup of the person's projects, and a list whose tasks changed while it was read. | Reads are already retried (see below); after that, maybe later. |
 | `TIMEOUT` | The request to Kanboard took longer than `KANBOARD_TIMEOUT_MS` (default 15 000 ms). Over HTTP also an answer that is still arriving when that time has passed. | Maybe later. |
+| `RATE_LIMITED` | Over stdio only: this server did **not** send the request, to spare Kanboard ([below](#codes), "A request that was not sent"). The request wrote nothing. | Yes, but only after the time the message says, and then with fewer calls at the same time. |
 | `CONFIG_ERROR` | The server is misconfigured: it started without valid credentials (degraded mode: every tool call fails with this code until the environment is fixed), or a `.kanboard.yaml` is unreadable or invalid. A few tool conditions still use it too: a project without an active swimlane, and an `attach_file_to_task` path that cannot be read. | No: fix the configuration. |
 | `INTERNAL_ERROR` | An unexpected error inside the server. The text is always `INTERNAL_ERROR: An unexpected error occurred.`: no original message, no stack. The server logs the tool name and the error. | No. |
 
 **`FORBIDDEN` and HTTP 401 / 403.** The API client keeps the HTTP status of a 401 or 403 response on the error: 401 is reported as `AUTH_FAILED`, 403 as `FORBIDDEN`.
+
+**A request that was not sent (stdio only).** Over stdio all requests to Kanboard share one [pace](../explanation/retry-and-redaction.md#the-pace-over-stdio). A request that would have to wait 30 seconds or longer for its turn is refused, and is not sent later either:
+
+```text
+RATE_LIMITED [<method>]: This request was not sent: <reason>. Going on could get this whole network locked out of the server. Wait <n> seconds before the next call, then make fewer calls at the same time.
+```
+
+| `<reason>` | When |
+|------------|------|
+| `Kanboard asked for fewer requests` | Kanboard answered a request with HTTP 429 |
+| `Kanboard did not answer, or failed, several times in a row` | 5 requests in a row failed: no connection, no answer in time, HTTP 5xx, or an answer that broke off or is not JSON |
+| `Kanboard refused too many requests in a short time (HTTP 400, 401, 403 or 404)` | 6 such answers in a short time |
+| `too many requests are waiting already` | Too many calls at the same time, or the answers before it are slow |
+
+Wait `<n>` seconds, and make no other call in the meantime. No tool sends another request after its write, so a tool call that fails with `RATE_LIMITED` has changed nothing and can be repeated then. While the server shuts down the text is `RATE_LIMITED [<method>]: This request was not sent: the server is shutting down.`
+
+An HTTP 429 of Kanboard itself is something else: that request was sent, and fails with `UPSTREAM_ERROR [<method>]: Rate limited`. It starts a pause, so the requests after it can be `RATE_LIMITED`. That includes the retry of a read: when the pause is 30 seconds or longer, the read that got the 429 ends with `RATE_LIMITED`.
 
 **A task that was written, with a date that may be off.** `UPSTREAM_ERROR [createTask]: Task 101 was written, but Kanboard did not confirm the timezone the dates were converted to, so a date may be off. …` (also `[updateTask]`, and for `create_tasks_batch`, see below) means that Kanboard's timezone changed between the question and the write of a [date with an offset](./tools.md#task-dates). The write went through: do not repeat the call, read the task and correct its date.
 
@@ -137,7 +155,7 @@ The server retries some failed Kanboard calls itself before it returns an error:
 | Cause | Read methods (`get*`, `search*`, `find*`) | Write methods |
 |-------|-------------------------------------------|---------------|
 | Network error (over HTTP also a connection that breaks while the answer arrives) | Retried | **Not retried** |
-| 429 Too Many Requests | Retried with backoff | **Not retried** |
+| 429 Too Many Requests | Retried with backoff; over stdio only after the pause the 429 starts, or refused (see below) | **Not retried** |
 | 502 / 503 / 504 | Retried with backoff | **Not retried** |
 | Timeout (over HTTP also while the answer arrives) | Not retried | Not retried |
 | 4xx (other) | Not retried | Not retried |
@@ -145,6 +163,8 @@ The server retries some failed Kanboard calls itself before it returns an error:
 | 5xx (other) | Not retried | Not retried |
 
 A read is retried at most twice (after 300 ms and 900 ms). Writes are never retried: a successful write whose response was lost in transit looks identical to a failed write, so the server returns the error and lets the caller decide. Reads are idempotent, so retrying them is safe.
+
+Over stdio every try, retries included, also waits for its turn in the [pace](../explanation/retry-and-redaction.md#the-pace-over-stdio). A retry can therefore come later than that, or be refused: the call then fails with `RATE_LIMITED`, not with the error of the try before.
 
 See [Retry and redaction](../explanation/retry-and-redaction.md) for the design rationale.
 
@@ -186,6 +206,15 @@ See [Retry and redaction](../explanation/retry-and-redaction.md) for the design 
 }
 ```
 
+### Request not sent, to spare Kanboard (stdio)
+
+```json
+{
+  "isError": true,
+  "content": [{ "type": "text", "text": "RATE_LIMITED [getTask]: This request was not sent: Kanboard did not answer, or failed, several times in a row. Going on could get this whole network locked out of the server. Wait 60 seconds before the next call, then make fewer calls at the same time." }]
+}
+```
+
 ### Server started without credentials (stdio)
 
 ```json
@@ -203,4 +232,4 @@ Over HTTP every error text is cut at 4 096 characters and ends with `… (trunca
 
 - [Tools reference](./tools.md) for tool input/output contracts.
 - [Delegated mode reference](./delegated-mode.md) for the refusals of delegated mode.
-- [Retry and redaction](../explanation/retry-and-redaction.md) for the retry-policy rationale.
+- [Retry and redaction](../explanation/retry-and-redaction.md) for the rationale of the retry policy and of the pace over stdio.
