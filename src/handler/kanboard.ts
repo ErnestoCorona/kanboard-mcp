@@ -36,6 +36,7 @@ import {
   ValidationError,
   AuthError,
   TimeoutError,
+  RateLimitedError,
   type LenientEntity,
 } from "../shared/errors.js";
 import type {
@@ -567,6 +568,7 @@ function asErrorOf(method: string, err: unknown): unknown {
   };
   if (TimeoutError.is(err)) return new TimeoutError(method, message, opts);
   if (AuthError.is(err)) return new AuthError(method, message, opts);
+  if (RateLimitedError.is(err)) return new RateLimitedError(method, message, opts);
   return new KanboardApiError(method, message, opts);
 }
 

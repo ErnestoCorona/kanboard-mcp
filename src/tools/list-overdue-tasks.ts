@@ -23,7 +23,7 @@ import { z } from "zod";
 import { resolveProjectContext } from "./kanboard-context.js";
 import { pageSize, paginate, paginationShape, TASK_LIST_DEFAULT_LIMIT } from "./pagination.js";
 import { byTaskId, enrichTaskRefs, TaskNotReturnedError } from "./task-enrichment.js";
-import { AuthError } from "../shared/errors.js";
+import { AuthError, RateLimitedError } from "../shared/errors.js";
 import type { KanboardHandler } from "../handler/kanboard.js";
 import type { Resolvers } from "../handler/resolvers.js";
 import type { OverdueTaskRow, TaskView } from "../shared/types.js";
@@ -178,7 +178,9 @@ export const listOverdueTasksTool = {
         try {
           tasks.push(...(await enrichTaskRefs(deps.handler, refsOf(rows))).tasks);
         } catch (projectErr) {
-          if (!isEnrichmentGap(projectErr)) throw projectErr;
+          // Every refused project is an HTTP 403, and after a few of them the pace of stdio sends
+          // nothing for a while: the projects left are listed like the refused ones.
+          if (!isEnrichmentGap(projectErr) && !RateLimitedError.is(projectErr)) throw projectErr;
           unenriched.push(...rows);
         }
       }

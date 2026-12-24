@@ -32,7 +32,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { Logger } from "pino";
 import { loadEnv, type ParsedEnv } from "../config/env.js";
 import { readEnvFlag } from "../config/http-env.js";
-import { createHandler, createDegradedBundle, type HandlerBundle } from "../handler/index.js";
+import { createHandler, createDegradedBundle, Pace, type HandlerBundle } from "../handler/index.js";
 import { createLogger } from "../shared/logger.js";
 import { ConfigError } from "../shared/errors.js";
 import { KANBOARD_MCP_VERSION } from "../shared/constants.js";
@@ -77,6 +77,8 @@ export interface BootstrapResult {
   configError: ConfigError | null;
   /** Whether only the read tools are registered (`KANBOARD_MCP_READ_ONLY=true`). */
   readOnly: boolean;
+  /** The pace of all requests to Kanboard; `null` in DEGRADED mode, which sends none. */
+  pace: Pace | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -115,11 +117,11 @@ export function buildMcpServer(
  * 0. `KANBOARD_MCP_READ_ONLY` — read first; an invalid value throws `ConfigError`.
  * 1. `loadEnv(env)` — validates env vars, throws `ConfigError` on failure.
  * 2. `createLogger(...)` — creates pino logger writing to stderr.
- * 3. `createHandler(parsedEnv, { logger })` — wires ApiClient + KanboardHandler
+ * 3. `createHandler(parsedEnv, { logger, pace })` — wires ApiClient + KanboardHandler
  *    + Resolvers. The KanboardConfig portion is projected from ParsedEnv.
  * 4-5. `buildMcpServer(deps, version, { readOnly })` — creates the MCP server
  *    and mounts the tools on it.
- * 6. Returns `{ server, bundle, logger, parsedEnv, configError: null, readOnly }`.
+ * 6. Returns `{ server, bundle, logger, parsedEnv, configError: null, readOnly, pace }`.
  *
  * Degraded path: when step 1 throws a `ConfigError` (missing / invalid creds),
  * `bootstrap()` does NOT propagate it. Instead it emits a prominent stderr
@@ -174,6 +176,7 @@ export function bootstrap(env: NodeJS.ProcessEnv = process.env): BootstrapResult
 
   // 3. Project ParsedEnv → KanboardConfig and create the handler bundle.
   //    logLevel is NOT passed to createHandler — it belongs to the transport layer.
+  const pace = new Pace(logger);
   const bundle = createHandler(
     {
       url: parsedEnv.url,
@@ -182,7 +185,7 @@ export function bootstrap(env: NodeJS.ProcessEnv = process.env): BootstrapResult
       username: parsedEnv.username,
       timeoutMs: parsedEnv.timeoutMs,
     },
-    { logger },
+    { logger, pace },
   );
 
   // 4-5. Build the McpServer with server identity and register the tools.
@@ -193,7 +196,7 @@ export function bootstrap(env: NodeJS.ProcessEnv = process.env): BootstrapResult
   );
 
   // 6. Return the fully wired bundle.
-  return { server, bundle, logger, parsedEnv, configError: null, readOnly };
+  return { server, bundle, logger, parsedEnv, configError: null, readOnly, pace };
 }
 
 // ---------------------------------------------------------------------------
@@ -238,5 +241,5 @@ function bootstrapDegraded(configError: ConfigError, readOnly: boolean): Bootstr
     { readOnly },
   );
 
-  return { server, bundle, logger, parsedEnv: null, configError, readOnly };
+  return { server, bundle, logger, parsedEnv: null, configError, readOnly, pace: null };
 }

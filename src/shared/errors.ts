@@ -37,6 +37,7 @@ export type ToolErrorCode =
   | "VALIDATION_ERROR"
   | "UPSTREAM_ERROR"
   | "TIMEOUT"
+  | "RATE_LIMITED"
   | "CONFIG_ERROR"
   | "INTERNAL_ERROR";
 
@@ -388,6 +389,34 @@ export class TimeoutError extends KanboardApiError {
 
   public override toMcpToolResult(): McpToolResultError {
     return errorResult("TIMEOUT", this.message, this.method);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// RateLimitedError — this server did not send the request
+// ---------------------------------------------------------------------------
+
+/**
+ * Thrown when a request was NOT sent to Kanboard, because this server spares it
+ * for now (`src/handler/pace.ts`, stdio only). Tool result: `RATE_LIMITED`.
+ *
+ * An HTTP 429 of Kanboard itself is no such error: that request was sent, and
+ * stays an `UPSTREAM_ERROR`.
+ */
+export class RateLimitedError extends KanboardApiError {
+  public override readonly name: string = "RateLimitedError";
+
+  public constructor(method: string, message: string, opts: KanboardApiErrorOptions = {}) {
+    super(method, message, opts);
+    Object.setPrototypeOf(this, new.target.prototype);
+  }
+
+  public static override is(err: unknown): err is RateLimitedError {
+    return err instanceof RateLimitedError;
+  }
+
+  public override toMcpToolResult(): McpToolResultError {
+    return errorResult("RATE_LIMITED", this.message, this.method);
   }
 }
 
