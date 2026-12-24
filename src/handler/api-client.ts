@@ -38,6 +38,7 @@ import {
   RateLimitedError,
 } from "../shared/errors.js";
 import type { Pace } from "./pace.js";
+import { toolCallSignal } from "./tool-call.js";
 import type { KanboardConfig, BatchCall, BatchResult } from "../shared/types.js";
 import {
   DEFAULT_TIMEOUT_MS,
@@ -455,7 +456,7 @@ export class ApiClient {
       const body = this.#buildSingleBody(method, params, requestId);
 
       try {
-        const raw = await this.#doFetch(body, method);
+        const raw = await this.#doFetch(body, method, !idempotent);
 
         // Validate single-call response shape
         if (Array.isArray(raw)) {
@@ -574,7 +575,7 @@ export class ApiClient {
       const methodCtx = calls[0]?.method ?? "batch";
 
       try {
-        const raw = await this.#doFetch(body, methodCtx);
+        const raw = await this.#doFetch(body, methodCtx, !allIdempotent);
 
         // Must be an array
         if (!Array.isArray(raw)) {
@@ -659,18 +660,25 @@ export class ApiClient {
     return new KanboardApiError(methodCtx, CANCELLED_MESSAGE, cause === undefined ? {} : { cause });
   }
 
-  /** {@link #send}, when it is the turn of this request if there is a `pace`. */
-  async #doFetch(body: string, methodCtx: string): Promise<unknown> {
+  /**
+   * {@link #send}, when it is the turn of this request if there is a `pace`. A write is not
+   * sent any more once its tool call has been cancelled: its caller may have repeated it. A read
+   * is, because other calls can wait for the same one (the project, the user).
+   */
+  async #doFetch(body: string, methodCtx: string, isWrite: boolean): Promise<unknown> {
     if (this.#pace === undefined) return this.#send(body, methodCtx);
+    const withdrawn = isWrite ? toolCallSignal() : undefined;
     try {
       return await this.#pace.run(
         methodCtx,
         (answered) => this.#send(body, methodCtx, answered),
         this.#signal,
+        withdrawn,
       );
     } catch (err) {
       // The caller left while the request waited for its turn.
-      if (this.#isCancelled() && !(err instanceof KanboardApiError)) throw this.#cancelledError(methodCtx, err);
+      const hasLeft = this.#isCancelled() || withdrawn?.aborted === true;
+      if (hasLeft && !(err instanceof KanboardApiError)) throw this.#cancelledError(methodCtx, err);
       throw err;
     }
   }

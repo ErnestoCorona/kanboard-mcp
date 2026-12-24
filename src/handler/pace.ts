@@ -90,14 +90,17 @@ export class Pace {
    *   then. Hands the response to `answered` as soon as there is one, and throws unless the
    *   answer is usable. Not called at all when the request is refused.
    * @param signal - Ends the wait. What `send` throws after that is no failure of Kanboard.
+   * @param withdrawn - Ends the wait too, but has no effect once the request is being sent.
    * @throws {RateLimitedError} when it would have to wait too long. Nothing was sent.
    */
   public async run<T>(
     method: string,
     send: (answered: (res: Response) => void) => Promise<T>,
     signal?: AbortSignal,
+    withdrawn?: AbortSignal,
   ): Promise<T> {
-    await this.#turn(method, signal);
+    const ends = [signal, withdrawn].filter((s) => s !== undefined);
+    await this.#turn(method, ends.length > 1 ? AbortSignal.any(ends) : ends[0]);
     let res: Response | undefined;
     try {
       const result = await send((answer) => {

@@ -164,6 +164,91 @@ describe("the stdio server", () => {
   });
 });
 
+describe("a tool call that its client cancels", () => {
+  const PROJECT = { id: "1", name: "P", identifier: "", description: "", is_active: "1", is_public: "0", is_private: "0", token: "", owner_id: "0", start_date: "0", end_date: "0", url: "http://kanboard.invalid/1" };
+  const COLUMN = { id: "5", title: "C", position: "1", project_id: "1", task_limit: "0", description: "", hide_in_dashboard: "0" };
+  const answers: Record<string, unknown> = { getMe: ME, getProjectById: PROJECT, getColumn: COLUMN, createTask: 9 };
+  const answer: Reply = ({ method }) => ({ result: answers[method] ?? true });
+  const count = (fake: { requests: string[][] }, method: string): number =>
+    fake.requests.flat().filter((m) => m === method).length;
+
+  /** A server whose four places are taken by writes for `ms`. */
+  async function busy(ms: number) {
+    const fake = await kanboard(answer, ms);
+    const { client } = await startStdio(fake.url);
+    await vi.waitFor(() => {
+      expect([fake.requests.length, fake.load.open]).toEqual([1, 0]);
+    }, 5_000);
+    const running = Array.from({ length: 4 }, (_, i) =>
+      client.callTool({ name: "close_task", arguments: { task_id: i + 1 } }),
+    );
+    await vi.waitFor(() => {
+      expect(fake.load.open).toBe(4);
+    });
+    const start = (name: string, args: Record<string, unknown>) => {
+      const controller = new AbortController();
+      const result = client
+        .callTool({ name, arguments: args }, undefined, { signal: controller.signal })
+        .then(textOf, () => "cancelled");
+      return { result, cancel: () => { controller.abort(); } };
+    };
+    return { fake, running, start };
+  }
+
+  it("does not send its write any more when that still waits, and sends those of the others", async () => {
+    const { fake, running, start } = await busy(500);
+    const calls = Array.from({ length: 6 }, (_, i) => start("reopen_task", { task_id: i + 1 }));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    for (const { cancel } of calls.slice(0, 4)) cancel();
+
+    const results = await Promise.all(calls.map(({ result }) => result));
+    expect(results.slice(0, 4)).toEqual(Array(4).fill("cancelled"));
+    expect(results.slice(4).join()).not.toMatch(/_ERROR|RATE_LIMITED/);
+    expect((await Promise.all(running)).some(({ isError }) => isError === true)).toBe(false);
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    expect(count(fake, "openTask")).toBe(2);
+    expect(count(fake, "closeTask")).toBe(4);
+  });
+
+  it("does not start its write after a read that it waited for", async () => {
+    const { fake, running, start } = await busy(300);
+    const call = start("update_column", { column_id: 5, title: "D" });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    call.cancel();
+    await Promise.all(running);
+    await new Promise((resolve) => setTimeout(resolve, 900));
+
+    expect(count(fake, "getColumn")).toBe(1);
+    expect(count(fake, "updateColumn")).toBe(0);
+  });
+
+  it("does not take away a read that another call waits for too", async () => {
+    const { fake, start } = await busy(300);
+    const first = start("create_task", { project_id: 1, title: "first" });
+    const second = start("create_task", { project_id: 1, title: "second" });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    first.cancel();
+
+    expect(await second.result).toContain("9");
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(count(fake, "createTask")).toBe(1);
+  });
+});
+
+describe("a client that closes stdin", () => {
+  it("still gets the writes done that wait at that moment", async () => {
+    const fake = await kanboard(({ method }) => ({ result: method === "getMe" ? ME : true }), 100);
+    const { client } = await startStdio(fake.url);
+    const calls = Array.from({ length: 12 }, (_, i) =>
+      client.callTool({ name: "close_task", arguments: { task_id: i + 1 } }).catch(() => "closed"),
+    );
+    await client.close(); // stdin first; a signal only after 2 seconds
+    await Promise.all(calls);
+
+    expect(fake.requests.flat().filter((method) => method === "closeTask")).toHaveLength(12);
+  });
+});
+
 describe("a refused request in the tool code", () => {
   /** A handler whose Kanboard is paused: `failures` requests have failed. */
   async function paused() {
