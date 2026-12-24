@@ -166,7 +166,7 @@ The published image (`ghcr.io/ernestocorona/kanboard-mcp`) is built for `linux/a
 }
 ```
 
-The `-i` flag is mandatory — MCP needs stdin attached to pipe JSON-RPC frames. `--rm` keeps the container ephemeral. Pin to a specific tag (`:0.5`, `:0.5.1`) in production instead of `:latest`.
+The `-i` flag is mandatory — MCP needs stdin attached to pipe JSON-RPC frames. `--rm` keeps the container ephemeral. Pin to a specific tag (`:0.6`, `:0.6.0`) in production instead of `:latest`.
 
 ### Run as a shared HTTP server
 

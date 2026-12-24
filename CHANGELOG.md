@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0] — 2026-12-24
+
 ### Added
 
 - **Over stdio the server asks Kanboard at a pace that spares it.** At most 4 requests at a time, each until its answer has been read; 20 without waiting, then one per second. Nothing is sent for 1 minute after 5 failures in a row (no connection, timeout, HTTP 5xx) or 6 refusals in a short time (HTTP 400, 401, 403, 404), and after an HTTP 429 for as long as `Retry-After` says; pauses for failures double, and no pause is longer than 10 minutes. A request waits for its turn for up to 30 seconds. After that, or at once when it is known to take that long, it is refused with the new error code `RATE_LIMITED` and never sent, also not later; the message names the reason and how long to wait. A write that still waits when its client cancels the tool call is not sent either. When only the retry of a read is not sent, the call fails with what Kanboard answered to the try before. Many calls in a row take longer than before: 30 `get_task`, two requests each, about 40 seconds. The pace is per process, has no settings, and does not apply to the HTTP transport, which is unchanged ([The pace over stdio](./docs/explanation/retry-and-redaction.md#the-pace-over-stdio), [Errors](./docs/reference/errors.md#codes)).
@@ -338,6 +340,7 @@ SDD change: `mcp-kanboard-v0.3.0-public-ready` (engram topic family `sdd/mcp-kan
 - Integration tests against a live Kanboard instance have not been executed; OQ-01 (JSON-RPC batch support) is verified by harness but pending real-instance confirmation.
 - 7 backlog items deferred to v0.2 — see `v0.2-backlog.md`.
 
+[0.6.0]: https://github.com/ErnestoCorona/kanboard-mcp/releases/tag/v0.6.0
 [0.5.1]: https://github.com/ErnestoCorona/kanboard-mcp/releases/tag/v0.5.1
 [0.5.0]: https://github.com/ErnestoCorona/kanboard-mcp/releases/tag/v0.5.0
 [0.4.1]: https://github.com/ErnestoCorona/kanboard-mcp/releases/tag/v0.4.1
