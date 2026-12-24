@@ -38,6 +38,7 @@ import {
   RateLimitedError,
 } from "../shared/errors.js";
 import type { Pace } from "./pace.js";
+import { toolCallSignal } from "./tool-call.js";
 import type { KanboardConfig, BatchCall, BatchResult } from "../shared/types.js";
 import {
   DEFAULT_TIMEOUT_MS,
@@ -240,6 +241,13 @@ const TOO_LARGE_ANSWERS = new WeakSet<KanboardApiError>();
  */
 export function isAnswerTooLarge(err: unknown): boolean {
   return err instanceof KanboardApiError && TOO_LARGE_ANSWERS.has(err);
+}
+
+/** Errors of requests that were not sent, because their caller left while they waited. */
+const WITHDRAWN = new WeakSet<object>();
+
+function isWithdrawn(err: unknown): boolean {
+  return typeof err === "object" && err !== null && WITHDRAWN.has(err);
 }
 
 const BYTES_PER_MIB = 1024 * 1024;
@@ -455,7 +463,7 @@ export class ApiClient {
       const body = this.#buildSingleBody(method, params, requestId);
 
       try {
-        const raw = await this.#doFetch(body, method);
+        const raw = await this.#doFetch(body, method, !idempotent);
 
         // Validate single-call response shape
         if (Array.isArray(raw)) {
@@ -509,7 +517,7 @@ export class ApiClient {
           throw err;
         }
 
-        if (this.#isCancelled()) {
+        if (this.#isCancelled() || isWithdrawn(err)) {
           // Nobody waits for the result any more: no retry, and nothing to report as a failure.
           this.#logger.debug({ method }, "json-rpc call cancelled");
           throw err;
@@ -574,7 +582,7 @@ export class ApiClient {
       const methodCtx = calls[0]?.method ?? "batch";
 
       try {
-        const raw = await this.#doFetch(body, methodCtx);
+        const raw = await this.#doFetch(body, methodCtx, !allIdempotent);
 
         // Must be an array
         if (!Array.isArray(raw)) {
@@ -597,7 +605,7 @@ export class ApiClient {
           throw err;
         }
 
-        if (this.#isCancelled()) {
+        if (this.#isCancelled() || isWithdrawn(err)) {
           this.#logger.debug({ count: calls.length }, "json-rpc batch cancelled");
           throw err;
         }
@@ -659,19 +667,30 @@ export class ApiClient {
     return new KanboardApiError(methodCtx, CANCELLED_MESSAGE, cause === undefined ? {} : { cause });
   }
 
-  /** {@link #send}, when it is the turn of this request if there is a `pace`. */
-  async #doFetch(body: string, methodCtx: string): Promise<unknown> {
+  /**
+   * {@link #send}, when it is the turn of this request if there is a `pace`. A write is not
+   * sent any more once its tool call has been cancelled: its caller may have repeated it. A read
+   * is, because other calls can wait for the same one (the project, the user).
+   */
+  async #doFetch(body: string, methodCtx: string, isWrite: boolean): Promise<unknown> {
     if (this.#pace === undefined) return this.#send(body, methodCtx);
+    const withdrawn = isWrite ? toolCallSignal() : undefined;
     try {
       return await this.#pace.run(
         methodCtx,
         (answered) => this.#send(body, methodCtx, answered),
         this.#signal,
+        withdrawn,
       );
     } catch (err) {
+      // Refused by the pace, or sent and failed.
+      if (err instanceof KanboardApiError) throw err;
       // The caller left while the request waited for its turn.
-      if (this.#isCancelled() && !(err instanceof KanboardApiError)) throw this.#cancelledError(methodCtx, err);
-      throw err;
+      const hasLeft = this.#isCancelled() || withdrawn?.aborted === true;
+      if (!hasLeft) throw err;
+      const cancelled = this.#cancelledError(methodCtx, err);
+      WITHDRAWN.add(cancelled);
+      throw cancelled;
     }
   }
 

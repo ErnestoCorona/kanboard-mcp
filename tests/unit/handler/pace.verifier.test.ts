@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import pino from "pino";
 import { createHandler, Pace } from "../../../src/handler/index.js";
+import { inToolCall } from "../../../src/handler/tool-call.js";
 import { RateLimitedError } from "../../../src/shared/errors.js";
 import { listOverdueTasksTool } from "../../../src/tools/list-overdue-tasks.js";
 
@@ -152,6 +153,38 @@ describe("tools over a paced client", () => {
       expect(performance.now() - begun).toBeLessThan(250);
       expect(fetched).toHaveBeenCalledTimes(1);
     }
+  });
+
+  it.each(["call", "batch"] as const)("a write of a cancelled call logs no error (%s), unless it was sent", async (work) => {
+    let fail = (): void => undefined;
+    const fetched = vi.fn(
+      () =>
+        new Promise((_, reject) => {
+          fail = () => { reject(new TypeError("fetch failed")); };
+        }),
+    );
+    vi.stubGlobal("fetch", fetched);
+    const log = pino({ level: "silent" });
+    const error = vi.spyOn(log, "error");
+    const { apiClient } = createHandler(config, { logger: log, eagerGetMe: false, pace: new Pace(log) });
+    const write = (signal: AbortSignal): Promise<unknown> =>
+      inToolCall(signal, () =>
+        work === "call" ? apiClient.call("closeTask") : apiClient.batch([{ id: 0, method: "closeTask", params: {} }]),
+      );
+
+    await expect(write(AbortSignal.abort("gone"))).rejects.toThrow("Request cancelled");
+    expect(fetched).not.toHaveBeenCalled();
+    expect(error).not.toHaveBeenCalled();
+
+    const controller = new AbortController();
+    const sent = write(controller.signal);
+    await vi.waitFor(() => {
+      expect(fetched).toHaveBeenCalledTimes(1);
+    });
+    controller.abort();
+    fail();
+    await expect(sent).rejects.toThrow("Network error: fetch failed");
+    expect(error).toHaveBeenCalledTimes(1);
   });
 
   const row = (id: number) => ({

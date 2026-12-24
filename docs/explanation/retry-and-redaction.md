@@ -79,7 +79,7 @@ What counts is what a guard in front of Kanboard would see:
 
 The wait of up to 30 seconds is per request, and a tool call can need several. It is not part of `KANBOARD_TIMEOUT_MS`: that time starts when the request is sent.
 
-A refused request is not sent later either. A write that goes out minutes later could happen after its caller has given up and tried again, and we would be back at the duplicate from [above](#the-problem-with-retrying-writes). For the same reason, requests that still wait when the server gets `SIGTERM` or `SIGINT` are not sent, nor are those that waited while the computer slept. When a client only closes stdin, what it has asked for is still done, at the pace and within its limits.
+A refused request is not sent later either. A write that goes out minutes later could happen after its caller has given up and tried again, and we would be back at the duplicate from [above](#the-problem-with-retrying-writes). For the same reason, requests that still wait when the server gets `SIGTERM` or `SIGINT` are not sent, nor are those that waited while the computer slept, nor the writes of a tool call that its client has cancelled. A read of a cancelled call is still sent, because other calls can wait for the same one. What is being sent already is not taken back. When a client only closes stdin, what it has asked for is still done, at the pace and within its limits.
 
 ### What it does not cover
 

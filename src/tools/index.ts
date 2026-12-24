@@ -32,6 +32,7 @@ import type pino from "pino";
 
 import type { KanboardHandler } from "../handler/kanboard.js";
 import type { Resolvers } from "../handler/resolvers.js";
+import { inToolCall } from "../handler/tool-call.js";
 import { toToolErrorResult } from "../shared/errors.js";
 import { LOCAL_FILE_TOOLS, TOOL_ANNOTATIONS } from "./annotations.js";
 import type { KanboardToolAnnotations } from "./annotations.js";
@@ -283,6 +284,9 @@ export const allTools: readonly ToolDef[] = [
  * <message>`, codes in `docs/reference/errors.md`). Unexpected errors become a
  * generic `INTERNAL_ERROR` and are logged through `deps.logger`.
  *
+ * Each tool runs in `inToolCall` with the signal of its call: over stdio a write
+ * of a cancelled call that still waits for its turn is not sent any more.
+ *
  * @param server - The `McpServer` instance to register tools on.
  * @param deps   - Shared tool dependencies (handler, resolvers, optional logger, localConfig, actingUserId).
  * @param opts   - Which tools to register (see {@link RegisterToolsOptions}).
@@ -316,9 +320,12 @@ export function registerTools(
     // that satisfies `CallToolResult`. We use `unknown` in `ToolDef.handler` to
     // keep the per-tool return types encapsulated, so we cast here at the
     // registration boundary where the MCP SDK takes ownership.
-    const cb = (async (args: Record<string, unknown>): Promise<unknown> => {
+    const cb = (async (
+      args: Record<string, unknown>,
+      extra?: { signal?: AbortSignal },
+    ): Promise<unknown> => {
       try {
-        return await tool.handler(args, deps);
+        return await inToolCall(extra?.signal, async () => tool.handler(args, deps));
       } catch (err) {
         return toToolErrorResult(err, (unexpected) => {
           deps.logger?.error(
