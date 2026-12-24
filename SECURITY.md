@@ -27,7 +27,8 @@ The latest minor release receives all security updates, earlier ones only critic
 
 | Version  | Supported          |
 | -------- | ------------------ |
-| 0.5.x    | ✅                 |
+| 0.6.x    | ✅                 |
+| 0.5.x    | Critical patches only, until 2027-03-24 |
 | 0.4.x    | Critical patches only, until 2027-03-22 |
 | 0.3.x    | Critical patches only, until 2027-03-18 |
 | < 0.3    | ❌                 |
