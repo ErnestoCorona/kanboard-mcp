@@ -422,7 +422,8 @@ export class ApiClient {
    *   of those values is the responsibility of the caller (`kanboard.ts`).
    * - Throws `AuthError` on HTTP 401/403.
    * - Throws `TimeoutError` on AbortSignal / network abort.
-   * - Throws `RateLimitedError` when the `pace` refused the request: it was not sent.
+   * - Throws `RateLimitedError` when the `pace` refused the request: it was not sent. When it
+   *   refused only a retry, the error of the try before is thrown instead.
    * - Throws `KanboardApiError` on other HTTP errors or JSON-RPC `error` body.
    * - Retries on transient errors (429, 502–504, network) for idempotent methods only.
    *
@@ -500,7 +501,10 @@ export class ApiClient {
         throw err;
 
       } catch (err) {
-        if (err instanceof TimeoutError || err instanceof AuthError || err instanceof RateLimitedError) {
+        // The try before was sent, and says more than that this one was not.
+        if (err instanceof RateLimitedError) throw lastError ?? err;
+
+        if (err instanceof TimeoutError || err instanceof AuthError) {
           // Never retry these
           throw err;
         }
@@ -587,7 +591,9 @@ export class ApiClient {
         return this.#alignBatchResponse(calls, raw);
 
       } catch (err) {
-        if (err instanceof TimeoutError || err instanceof AuthError || err instanceof RateLimitedError) {
+        if (err instanceof RateLimitedError) throw lastError ?? err;
+
+        if (err instanceof TimeoutError || err instanceof AuthError) {
           throw err;
         }
 

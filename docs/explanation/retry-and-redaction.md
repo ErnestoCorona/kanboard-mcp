@@ -34,7 +34,7 @@ This is a deliberate cost: occasionally a transient blip will fail a write that 
 Retries on reads cover the most common transient failures:
 
 - `502 Bad Gateway`, `503 Service Unavailable`, `504 Gateway Timeout` — almost always temporary, often resolved within a second.
-- `429 Too Many Requests` — Kanboard or its proxy enforcing rate limits. Backing off is the right response. Over HTTP that is the backoff below. Over stdio a 429 stops all requests for as long as `Retry-After` says ([the pace](#the-pace-over-stdio)): the retry waits for the end of a pause that is shorter than 30 seconds, and is refused with `RATE_LIMITED` otherwise.
+- `429 Too Many Requests` — Kanboard or its proxy enforcing rate limits. Backing off is the right response. Over HTTP that is the backoff below. Over stdio a 429 stops all requests for as long as `Retry-After` says ([the pace](#the-pace-over-stdio)): the retry waits for the end of a pause that is shorter than 30 seconds, and is not sent otherwise.
 - Network errors (`ECONNRESET`, `ETIMEDOUT`, `ENOTFOUND` from a flaky DNS) — frequently transient.
 
 The retry strategy:
@@ -42,7 +42,7 @@ The retry strategy:
 - Up to **3 attempts** total (1 original + 2 retries).
 - **Backoff** of 300 ms, then 900 ms, then surrender (`RETRY_BACKOFF_MS` in `src/shared/constants.ts`).
 - **Never** triggered for 4xx (other than 429), 401, 403 — those are terminal.
-- Over stdio every attempt also waits for its turn in [the pace](#the-pace-over-stdio), so a retry can come later than the backoff says, or be refused.
+- Over stdio every attempt also waits for its turn in [the pace](#the-pace-over-stdio), so a retry can come later than the backoff says, or not be sent. The call then fails with the error of the try before: what Kanboard answered says more than that we stopped asking.
 
 Three attempts is enough to cover the long tail of transient failures without making the user wait noticeably long for a permanent failure.
 
@@ -79,14 +79,14 @@ What counts is what a guard in front of Kanboard would see:
 
 The wait of up to 30 seconds is per request, and a tool call can need several. It is not part of `KANBOARD_TIMEOUT_MS`: that time starts when the request is sent.
 
-A refused request is not sent later either. A write that goes out minutes later could happen after its caller has given up and tried again, and we would be back at the duplicate from [above](#the-problem-with-retrying-writes). For the same reason, requests that still wait when the server shuts down are not sent.
+A refused request is not sent later either. A write that goes out minutes later could happen after its caller has given up and tried again, and we would be back at the duplicate from [above](#the-problem-with-retrying-writes). For the same reason, requests that still wait when the server gets `SIGTERM` or `SIGINT` are not sent, nor are those that waited while the computer slept. When a client only closes stdin, what it has asked for is still done, at the pace and within its limits.
 
 ### What it does not cover
 
 - **Several processes do not know of each other.** Every client that starts its own server has its own pace, and together they can ask more than one may.
 - **The HTTP transport has no pace.** Its callers would share it, and one could slow down all the others. Rate limiting is up to the reverse proxy there ([HTTP transport, Limits](../reference/http-transport.md#limits)).
 
-The pace is a safety net. It is better not to need it: read one thing after another instead of making many calls at once, and stop after several errors instead of going on.
+The pace is a safety net. It is better not to need it: read one thing after another instead of making many calls at once, and stop after several errors instead of going on. The stdio server tells the agent so when it connects (`instructions` in the `initialize` result).
 
 ## Redaction philosophy
 

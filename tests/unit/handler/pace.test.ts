@@ -349,9 +349,9 @@ describe("a client with a pace", () => {
         res.writeHead(503).end("down");
       },
       async (client, asked) => {
-        // Three tries each: the second call is refused before its third.
+        // Three tries each: the third of the second call is refused, which hides no 503.
         await expect(client.call("getTask")).rejects.toMatchObject({ code: 503 });
-        await expect(client.call("getTask")).rejects.toBeInstanceOf(RateLimitedError);
+        await expect(client.call("getTask")).rejects.toMatchObject({ code: 503 });
         expect(asked()).toBe(5);
         await expect(client.call("createTask")).rejects.toThrow("This request was not sent");
         await expect(

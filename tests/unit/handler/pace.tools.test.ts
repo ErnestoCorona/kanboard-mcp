@@ -108,6 +108,17 @@ describe("the stdio server", () => {
     expect(fake.load.most).toBe(4);
   });
 
+  it("tells the agent to make few calls at once and to stop after several errors", async () => {
+    const fake = await kanboard(() => ({ result: ME }));
+    const { client } = await startStdio(fake.url);
+    expect(client.getInstructions()).toBe(
+      "Make few calls at the same time: read one thing after another, and use create_tasks_batch " +
+        "for several tasks. After several errors in a row, stop and tell the user instead of trying " +
+        "on: the server that runs Kanboard can lock out the user's whole network. RATE_LIMITED means " +
+        "that a request was not sent; wait as long as it says.",
+    );
+  });
+
   it("leaves Kanboard alone after 5 failures, and every tool says how long to wait", async () => {
     const fake = await kanboard(() => 503);
     const { client } = await startStdio(fake.url);
@@ -123,12 +134,12 @@ describe("the stdio server", () => {
 
     const before = fake.requests.length;
     const refused = await client.callTool({
-      name: "create_comment",
-      arguments: { task_id: 1, content: "x" },
+      name: "close_task",
+      arguments: { task_id: 1 },
     });
     expect(refused.isError).toBe(true);
     expect(textOf(refused)).toMatch(
-      /^RATE_LIMITED \[getMe\]: This request was not sent: Kanboard did not answer, or failed, several times in a row\. .* Wait \d+ seconds before the next call/,
+      /^RATE_LIMITED \[closeTask\]: This request was not sent: Kanboard did not answer, or failed, several times in a row\. .* Wait \d+ seconds before the next call/,
     );
     expect(fake.requests).toHaveLength(before);
   });

@@ -566,9 +566,9 @@ function asErrorOf(method: string, err: unknown): unknown {
     ...(err.code === undefined ? {} : { code: err.code }),
     ...(err.retryAfter === undefined ? {} : { retryAfter: err.retryAfter }),
   };
+  if (RateLimitedError.is(err)) return new RateLimitedError(method, message, err.reason);
   if (TimeoutError.is(err)) return new TimeoutError(method, message, opts);
   if (AuthError.is(err)) return new AuthError(method, message, opts);
-  if (RateLimitedError.is(err)) return new RateLimitedError(method, message, opts);
   return new KanboardApiError(method, message, opts);
 }
 

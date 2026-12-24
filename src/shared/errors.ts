@@ -397,6 +397,13 @@ export class TimeoutError extends KanboardApiError {
 // ---------------------------------------------------------------------------
 
 /**
+ * Why a request was not sent: Kanboard asked for fewer (`rate_limited`), failed
+ * (`failing`) or refused (`refused`) several requests before it, too many wait
+ * already (`too_many`), or the server is shutting down (`stopped`).
+ */
+export type RateLimitReason = "rate_limited" | "failing" | "refused" | "too_many" | "stopped";
+
+/**
  * Thrown when a request was NOT sent to Kanboard, because this server spares it
  * for now (`src/handler/pace.ts`, stdio only). Tool result: `RATE_LIMITED`.
  *
@@ -405,9 +412,11 @@ export class TimeoutError extends KanboardApiError {
  */
 export class RateLimitedError extends KanboardApiError {
   public override readonly name: string = "RateLimitedError";
+  public readonly reason: RateLimitReason;
 
-  public constructor(method: string, message: string, opts: KanboardApiErrorOptions = {}) {
-    super(method, message, opts);
+  public constructor(method: string, message: string, reason: RateLimitReason) {
+    super(method, message);
+    this.reason = reason;
     Object.setPrototypeOf(this, new.target.prototype);
   }
 

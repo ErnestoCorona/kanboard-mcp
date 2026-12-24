@@ -18,7 +18,7 @@ When an AI agent uses Kanboard, the proportions invert:
 
 A 30-task workflow without batching:
 - 30 sequential HTTP calls.
-- Wall time: at least 10 seconds over stdio, where the server sends 20 requests at once and then [one per second](./retry-and-redaction.md#the-pace-over-stdio); more on a slow Kanboard.
+- Wall time: at least 10 seconds over stdio, where the server sends 20 requests without waiting, 4 at a time, and then [one per second](./retry-and-redaction.md#the-pace-over-stdio); more on a slow Kanboard.
 - 30 separate log entries, 30 separate audit records.
 - **The agent loses focus during the wait.** Multi-turn agents will either spin uselessly or, worse, decide to "do something else" mid-create — leaving an inconsistent partial state.
 

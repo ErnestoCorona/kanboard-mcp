@@ -11,7 +11,7 @@
  */
 
 import type { Logger } from "pino";
-import { RateLimitedError } from "../shared/errors.js";
+import { RateLimitedError, type RateLimitReason } from "../shared/errors.js";
 
 /** Requests that Kanboard works on at the same time, until their answers have been read. */
 const AT_ONCE = 4;
@@ -39,7 +39,7 @@ const LONGEST_PAUSE_MS = 600_000;
 const LONGEST_WAIT_MS = 30_000;
 
 /** Why nothing is sent for now. */
-type Reason = "rate_limited" | "failing" | "refused" | "too_many";
+type Reason = Exclude<RateLimitReason, "stopped">;
 
 const REASONS: Readonly<Record<Reason, string>> = {
   rate_limited: "Kanboard asked for fewer requests",
@@ -50,6 +50,8 @@ const REASONS: Readonly<Record<Reason, string>> = {
 
 interface Waiting {
   method: string;
+  /** How long it has waited, in milliseconds. */
+  waited: () => number;
   go: () => void;
   refuse: (error: Error) => void;
 }
@@ -70,6 +72,8 @@ export class Pace {
   #failures = 0;
   #pauses = 0;
   #pausedUntil = 0;
+  /** Until when the last pause for failures lasts, whatever other pause there is. */
+  #failingUntil = 0;
   #reason: Reason = "failing";
   #timer: NodeJS.Timeout | undefined;
   #isStopped = false;
@@ -139,8 +143,11 @@ export class Pace {
         end();
         reject(signal?.reason as Error);
       };
+      const [since, sinceDate] = [performance.now(), Date.now()];
       const waiting: Waiting = {
         method,
+        // Not every system counts the time it sleeps in both clocks.
+        waited: () => Math.max(performance.now() - since, Date.now() - sinceDate),
         go: () => {
           end();
           this.#go();
@@ -166,12 +173,15 @@ export class Pace {
     this.#tokens--;
   }
 
-  #mayGo(): boolean {
+  #hasPlace(): boolean {
     // After a pause for failures, one request finds out whether Kanboard is back.
-    const atOnce = this.#failures >= FAILURES ? 1 : AT_ONCE;
+    return this.#running < (this.#failures >= FAILURES ? 1 : AT_ONCE);
+  }
+
+  #mayGo(): boolean {
     // The sum of many small times can be a hair short of a whole request.
     const hasToken = this.#tokens > 0.999;
-    return this.#running < atOnce && hasToken && performance.now() >= this.#pausedUntil;
+    return this.#hasPlace() && hasToken && performance.now() >= this.#pausedUntil;
   }
 
   /** How long the `n`th of those that wait has to wait at least. */
@@ -186,11 +196,16 @@ export class Pace {
     clearTimeout(this.#timer);
     this.#refill();
     for (const waiting of this.#waiting) {
+      // After the machine has slept, this can run before the timer of the longest wait.
+      if (waiting.waited() >= LONGEST_WAIT_MS) {
+        waiting.refuse(this.#refusal(waiting.method, LONGEST_WAIT_MS));
+        continue;
+      }
       if (!this.#mayGo()) break;
       waiting.go();
     }
     // One that waits for another to end is served when that one does.
-    if (this.#waiting.size > 0) {
+    if (this.#waiting.size > 0 && this.#hasPlace()) {
       this.#timer = setTimeout(
         () => {
           this.#serve();
@@ -233,9 +248,11 @@ export class Pace {
     this.#failures++;
     if (this.#failures < FAILURES) return;
     // Those that were under way when the pause began do not make the next one longer.
-    if (performance.now() < this.#pausedUntil) return;
-    this.#pause("failing", PAUSE_MS * 2 ** this.#pauses);
+    if (performance.now() < this.#failingUntil) return;
+    const ms = Math.min(PAUSE_MS * 2 ** this.#pauses, LONGEST_PAUSE_MS);
+    this.#failingUntil = performance.now() + ms;
     this.#pauses++;
+    this.#pause("failing", ms);
   }
 
   #pause(reason: Reason, asked: number): void {
@@ -261,12 +278,17 @@ export class Pace {
       `This request was not sent: ${REASONS[reason]}. Going on could get this whole network ` +
         `locked out of the server. Wait ${String(seconds)} seconds before the next call, then ` +
         "make fewer calls at the same time.",
+      reason,
     );
   }
 }
 
 function stopped(method: string): RateLimitedError {
-  return new RateLimitedError(method, "This request was not sent: the server is shutting down.");
+  return new RateLimitedError(
+    method,
+    "This request was not sent: the server is shutting down.",
+    "stopped",
+  );
 }
 
 /** `Retry-After` in milliseconds: seconds or a date. `undefined` when it says nothing usable. */

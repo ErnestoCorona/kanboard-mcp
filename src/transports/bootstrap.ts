@@ -41,6 +41,13 @@ import { registerTools, type RegisterToolsOptions, type ToolDeps } from "../tool
 /** Server name reported in the MCP `initialize` result and by the HTTP health endpoint. */
 export const SERVER_NAME = "kanboard-mcp";
 
+/** What the stdio server tells the agent in the `initialize` result. Not over HTTP, which has no pace. */
+const STDIO_INSTRUCTIONS =
+  "Make few calls at the same time: read one thing after another, and use create_tasks_batch " +
+  "for several tasks. After several errors in a row, stop and tell the user instead of trying " +
+  "on: the server that runs Kanboard can lock out the user's whole network. RATE_LIMITED means " +
+  "that a request was not sent; wait as long as it says.";
+
 // ---------------------------------------------------------------------------
 // BootstrapResult
 // ---------------------------------------------------------------------------
@@ -92,6 +99,7 @@ export interface BootstrapResult {
  * @param version - Version reported in the `initialize` result.
  * @param opts - Which tools to register; the HTTP transport passes
  *   `{ localFiles: false, readOnly }`. Omitted: every tool.
+ * @param instructions - Text for the agent in the `initialize` result. Omitted: none.
  * @returns A configured `McpServer` ready to be connected to a transport.
  * @throws {Error} when a tool cannot be registered (e.g. no annotations).
  */
@@ -99,8 +107,12 @@ export function buildMcpServer(
   deps: ToolDeps,
   version: string,
   opts?: RegisterToolsOptions,
+  instructions?: string,
 ): McpServer {
-  const server = new McpServer({ name: SERVER_NAME, version });
+  const server = new McpServer(
+    { name: SERVER_NAME, version },
+    instructions === undefined ? {} : { instructions },
+  );
   registerTools(server, deps, opts);
   return server;
 }
@@ -193,6 +205,7 @@ export function bootstrap(env: NodeJS.ProcessEnv = process.env): BootstrapResult
     { handler: bundle.handler, resolvers: bundle.resolvers, logger },
     KANBOARD_MCP_VERSION,
     { readOnly },
+    STDIO_INSTRUCTIONS,
   );
 
   // 6. Return the fully wired bundle.
@@ -239,6 +252,7 @@ function bootstrapDegraded(configError: ConfigError, readOnly: boolean): Bootstr
     { handler: bundle.handler, resolvers: bundle.resolvers, logger },
     KANBOARD_MCP_VERSION,
     { readOnly },
+    STDIO_INSTRUCTIONS,
   );
 
   return { server, bundle, logger, parsedEnv: null, configError, readOnly, pace: null };

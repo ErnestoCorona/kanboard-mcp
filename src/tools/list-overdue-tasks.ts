@@ -118,7 +118,7 @@ export const listOverdueTasksTool = {
     `limit 1-100 (default ${String(TASK_LIST_DEFAULT_LIMIT)} over HTTP, all tasks over stdio), ` +
     "each with names next to the ids, tags and an absolute url; " +
     'tasks is empty when nothing is overdue. Overdue tasks of projects the caller cannot read in full ' +
-    'are listed under unenriched with Kanboard\'s overdue fields only.',
+    'are listed under unenriched with Kanboard\'s overdue fields only (stdio: also projects not asked for after several refusals).',
   inputSchema: ListOverdueTasksInput,
   handler: async (raw: unknown, deps: ToolDeps): Promise<ListOverdueTasksResult> => {
     const input = ListOverdueTasksInput.parse(raw);
@@ -179,8 +179,10 @@ export const listOverdueTasksTool = {
           tasks.push(...(await enrichTaskRefs(deps.handler, refsOf(rows))).tasks);
         } catch (projectErr) {
           // Every refused project is an HTTP 403, and after a few of them the pace of stdio sends
-          // nothing for a while: the projects left are listed like the refused ones.
-          if (!isEnrichmentGap(projectErr) && !RateLimitedError.is(projectErr)) throw projectErr;
+          // nothing for a while: the projects left are listed like the refused ones. Not so when
+          // it sends nothing for another reason, such as a Kanboard that is down.
+          const isAfterRefusals = RateLimitedError.is(projectErr) && projectErr.reason === "refused";
+          if (!isEnrichmentGap(projectErr) && !isAfterRefusals) throw projectErr;
           unenriched.push(...rows);
         }
       }

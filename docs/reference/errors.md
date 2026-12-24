@@ -56,7 +56,7 @@ RATE_LIMITED [<method>]: This request was not sent: <reason>. Going on could get
 
 Wait `<n>` seconds, and make no other call in the meantime. No tool sends another request after its write, so a tool call that fails with `RATE_LIMITED` has changed nothing and can be repeated then. While the server shuts down the text is `RATE_LIMITED [<method>]: This request was not sent: the server is shutting down.`
 
-An HTTP 429 of Kanboard itself is something else: that request was sent, and fails with `UPSTREAM_ERROR [<method>]: Rate limited`. It starts a pause, so the requests after it can be `RATE_LIMITED`. That includes the retry of a read: when the pause is 30 seconds or longer, the read that got the 429 ends with `RATE_LIMITED`.
+An HTTP 429 of Kanboard itself is something else: that request was sent, and fails with `UPSTREAM_ERROR [<method>]: Rate limited`. It starts a pause, so the requests after it can be `RATE_LIMITED`. A read that got the 429 keeps its own error also when its retry is not sent.
 
 **A task that was written, with a date that may be off.** `UPSTREAM_ERROR [createTask]: Task 101 was written, but Kanboard did not confirm the timezone the dates were converted to, so a date may be off. …` (also `[updateTask]`, and for `create_tasks_batch`, see below) means that Kanboard's timezone changed between the question and the write of a [date with an offset](./tools.md#task-dates). The write went through: do not repeat the call, read the task and correct its date.
 
@@ -155,7 +155,7 @@ The server retries some failed Kanboard calls itself before it returns an error:
 | Cause | Read methods (`get*`, `search*`, `find*`) | Write methods |
 |-------|-------------------------------------------|---------------|
 | Network error (over HTTP also a connection that breaks while the answer arrives) | Retried | **Not retried** |
-| 429 Too Many Requests | Retried with backoff; over stdio only after the pause the 429 starts, or refused (see below) | **Not retried** |
+| 429 Too Many Requests | Retried with backoff; over stdio only after the pause the 429 starts, or not at all when that is 30 seconds or longer (see below) | **Not retried** |
 | 502 / 503 / 504 | Retried with backoff | **Not retried** |
 | Timeout (over HTTP also while the answer arrives) | Not retried | Not retried |
 | 4xx (other) | Not retried | Not retried |
@@ -164,7 +164,7 @@ The server retries some failed Kanboard calls itself before it returns an error:
 
 A read is retried at most twice (after 300 ms and 900 ms). Writes are never retried: a successful write whose response was lost in transit looks identical to a failed write, so the server returns the error and lets the caller decide. Reads are idempotent, so retrying them is safe.
 
-Over stdio every try, retries included, also waits for its turn in the [pace](../explanation/retry-and-redaction.md#the-pace-over-stdio). A retry can therefore come later than that, or be refused: the call then fails with `RATE_LIMITED`, not with the error of the try before.
+Over stdio every try, retries included, also waits for its turn in the [pace](../explanation/retry-and-redaction.md#the-pace-over-stdio). A retry can therefore come later than that, or not be sent: the call then fails with the error of the try before, not with `RATE_LIMITED`.
 
 See [Retry and redaction](../explanation/retry-and-redaction.md) for the design rationale.
 
