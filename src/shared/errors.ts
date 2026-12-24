@@ -37,6 +37,7 @@ export type ToolErrorCode =
   | "VALIDATION_ERROR"
   | "UPSTREAM_ERROR"
   | "TIMEOUT"
+  | "RATE_LIMITED"
   | "CONFIG_ERROR"
   | "INTERNAL_ERROR";
 
@@ -388,6 +389,43 @@ export class TimeoutError extends KanboardApiError {
 
   public override toMcpToolResult(): McpToolResultError {
     return errorResult("TIMEOUT", this.message, this.method);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// RateLimitedError — this server did not send the request
+// ---------------------------------------------------------------------------
+
+/**
+ * Why a request was not sent: Kanboard asked for fewer (`rate_limited`), failed
+ * (`failing`) or refused (`refused`) several requests before it, too many wait
+ * already (`too_many`), or the server is shutting down (`stopped`).
+ */
+export type RateLimitReason = "rate_limited" | "failing" | "refused" | "too_many" | "stopped";
+
+/**
+ * Thrown when a request was NOT sent to Kanboard, because this server spares it
+ * for now (`src/handler/pace.ts`, stdio only). Tool result: `RATE_LIMITED`.
+ *
+ * An HTTP 429 of Kanboard itself is no such error: that request was sent, and
+ * stays an `UPSTREAM_ERROR`.
+ */
+export class RateLimitedError extends KanboardApiError {
+  public override readonly name: string = "RateLimitedError";
+  public readonly reason: RateLimitReason;
+
+  public constructor(method: string, message: string, reason: RateLimitReason) {
+    super(method, message);
+    this.reason = reason;
+    Object.setPrototypeOf(this, new.target.prototype);
+  }
+
+  public static override is(err: unknown): err is RateLimitedError {
+    return err instanceof RateLimitedError;
+  }
+
+  public override toMcpToolResult(): McpToolResultError {
+    return errorResult("RATE_LIMITED", this.message, this.method);
   }
 }
 

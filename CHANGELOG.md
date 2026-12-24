@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Over stdio the server asks Kanboard at a pace that spares it.** At most 4 requests at a time, each until its answer has been read; 20 without waiting, then one per second. Nothing is sent for 1 minute after 5 failures in a row (no connection, timeout, HTTP 5xx) or 6 refusals in a short time (HTTP 400, 401, 403, 404), and after an HTTP 429 for as long as `Retry-After` says; pauses for failures double, and no pause is longer than 10 minutes. A request waits for its turn for up to 30 seconds. After that, or at once when it is known to take that long, it is refused with the new error code `RATE_LIMITED` and never sent, also not later; the message names the reason and how long to wait. When only the retry of a read is not sent, the call fails with what Kanboard answered to the try before. Many calls in a row take longer than before: 30 `get_task`, two requests each, about 40 seconds. The pace is per process, has no settings, and does not apply to the HTTP transport, which is unchanged ([The pace over stdio](./docs/explanation/retry-and-redaction.md#the-pace-over-stdio), [Errors](./docs/reference/errors.md#codes)).
+- **`list_overdue_tasks` keeps its list when the pace stops it half-way** (stdio). While it reads the projects of a page one by one because Kanboard refused some of them, the projects it no longer asks for are listed under `unenriched`, like the refused ones. When the pace stops it for another reason, such as a Kanboard that is down, the call fails.
+- **The stdio server tells the agent how to spare Kanboard** (`instructions` in the `initialize` result): make few calls at the same time, and stop after several errors.
+
 ## [0.5.1] — 2026-12-22
 
 ### Fixed

@@ -17,6 +17,8 @@
  *   not asked for again. A body that stops arriving fails as the request would
  *   have before its headers: a timeout as a timeout, a connection that breaks
  *   off as a network error
+ * - Pace of the requests: none by default. With `pace` (stdio) every request, a
+ *   retry included, waits for its turn, or is refused without being sent
  * - Retry policy: idempotent methods only (get*, search*, find*), max 2 retries
  * - Exponential backoff: [300ms, 900ms]
  * - HTTP error → typed error mapping (two levels: transport + JSON-RPC)
@@ -33,7 +35,9 @@ import {
   AuthError,
   TimeoutError,
   ConfigError,
+  RateLimitedError,
 } from "../shared/errors.js";
+import type { Pace } from "./pace.js";
 import type { KanboardConfig, BatchCall, BatchResult } from "../shared/types.js";
 import {
   DEFAULT_TIMEOUT_MS,
@@ -70,6 +74,9 @@ import { createLogger } from "../shared/logger.js";
  * @param answerLimit - Optional. Bounds what an answer of Kanboard may cost: see
  *                  {@link AnswerLimit}. Without it an answer of any size is read with
  *                  `Response.json()`, as it always was (stdio).
+ * @param pace    - Optional. The pace of all requests of this process: see {@link Pace}. A
+ *                  request it refuses fails with a `RateLimitedError` and is never sent.
+ *                  Without it (HTTP transport) every request is sent at once.
  */
 export interface ApiClientOptions {
   config: KanboardConfig;
@@ -78,6 +85,7 @@ export interface ApiClientOptions {
   signal?: AbortSignal;
   followRedirects?: boolean;
   answerLimit?: AnswerLimit;
+  pace?: Pace;
 }
 
 /**
@@ -363,6 +371,7 @@ export class ApiClient {
   readonly #signal: AbortSignal | undefined;
   readonly #followRedirects: boolean;
   readonly #answerLimit: AnswerLimit | undefined;
+  readonly #pace: Pace | undefined;
   #callId = 0;
 
   public constructor(opts: ApiClientOptions) {
@@ -390,6 +399,7 @@ export class ApiClient {
     this.#signal = opts.signal;
     this.#followRedirects = opts.followRedirects ?? true;
     this.#answerLimit = opts.answerLimit;
+    this.#pace = opts.pace;
   }
 
   // ---------------------------------------------------------------------------
@@ -412,6 +422,8 @@ export class ApiClient {
    *   of those values is the responsibility of the caller (`kanboard.ts`).
    * - Throws `AuthError` on HTTP 401/403.
    * - Throws `TimeoutError` on AbortSignal / network abort.
+   * - Throws `RateLimitedError` when the `pace` refused the request: it was not sent. When it
+   *   refused only a retry, the error of the try before is thrown instead.
    * - Throws `KanboardApiError` on other HTTP errors or JSON-RPC `error` body.
    * - Retries on transient errors (429, 502–504, network) for idempotent methods only.
    *
@@ -489,6 +501,9 @@ export class ApiClient {
         throw err;
 
       } catch (err) {
+        // The try before was sent, and says more than that this one was not.
+        if (err instanceof RateLimitedError) throw lastError ?? err;
+
         if (err instanceof TimeoutError || err instanceof AuthError) {
           // Never retry these
           throw err;
@@ -576,6 +591,8 @@ export class ApiClient {
         return this.#alignBatchResponse(calls, raw);
 
       } catch (err) {
+        if (err instanceof RateLimitedError) throw lastError ?? err;
+
         if (err instanceof TimeoutError || err instanceof AuthError) {
           throw err;
         }
@@ -642,12 +659,33 @@ export class ApiClient {
     return new KanboardApiError(methodCtx, CANCELLED_MESSAGE, cause === undefined ? {} : { cause });
   }
 
+  /** {@link #send}, when it is the turn of this request if there is a `pace`. */
+  async #doFetch(body: string, methodCtx: string): Promise<unknown> {
+    if (this.#pace === undefined) return this.#send(body, methodCtx);
+    try {
+      return await this.#pace.run(
+        methodCtx,
+        (answered) => this.#send(body, methodCtx, answered),
+        this.#signal,
+      );
+    } catch (err) {
+      // The caller left while the request waited for its turn.
+      if (this.#isCancelled() && !(err instanceof KanboardApiError)) throw this.#cancelledError(methodCtx, err);
+      throw err;
+    }
+  }
+
   /**
-   * Execute a single POST fetch to the JSON-RPC endpoint.
+   * Execute a single POST fetch to the JSON-RPC endpoint and read its answer to the end.
+   * `answered` is told of the response as soon as its headers are there.
    * Handles timeout, cancellation, network errors, and HTTP-level error mapping.
    * Returns the parsed JSON body (type unknown — caller validates shape).
    */
-  async #doFetch(body: string, methodCtx: string): Promise<unknown> {
+  async #send(
+    body: string,
+    methodCtx: string,
+    answered?: (res: Response) => void,
+  ): Promise<unknown> {
     // A cancelled client sends nothing more, not even a request that would be aborted at once.
     if (this.#isCancelled()) throw this.#cancelledError(methodCtx);
 
@@ -681,6 +719,7 @@ export class ApiClient {
       const ne = new KanboardApiError(methodCtx, `Network error: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
       throw ne;
     }
+    answered?.(res);
 
     // A redirect that was not followed (`followRedirects: false`). Following it would send the
     // caller's request, and to the same origin its credentials, wherever the answer points.

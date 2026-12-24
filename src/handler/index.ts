@@ -19,7 +19,11 @@
  * `signal` ends the Kanboard calls of a bundle together with the request it
  * was built for, `followRedirects: false` refuses a redirect of the Kanboard
  * endpoint, and `answerLimit` bounds what the answers of Kanboard may cost.
- * stdio passes none of them, and behaves as before.
+ * stdio passes none of them.
+ *
+ * ### Pace of stdio
+ * stdio passes `pace`, one per process: all requests of the session share it
+ * (`./pace.ts`). The HTTP transport does not: one caller would slow down all others.
  *
  * ### Barrel re-exports
  * Downstream layers (tools, transports) import everything from
@@ -32,6 +36,7 @@ import type { ConfigError } from "../shared/errors.js";
 import type { KanboardConfig } from "../shared/types.js";
 import { ApiClient, type AnswerLimit } from "./api-client.js";
 import { KanboardHandler } from "./kanboard.js";
+import type { Pace } from "./pace.js";
 import { Resolvers } from "./resolvers.js";
 
 // ---------------------------------------------------------------------------
@@ -40,6 +45,7 @@ import { Resolvers } from "./resolvers.js";
 
 export { ApiClient, type AnswerLimit } from "./api-client.js";
 export { KanboardHandler } from "./kanboard.js";
+export { Pace } from "./pace.js";
 export { Resolvers } from "./resolvers.js";
 
 // ---------------------------------------------------------------------------
@@ -91,6 +97,11 @@ export interface CreateHandlerOptions {
    * Default: none, an answer of any size is read.
    */
   answerLimit?: AnswerLimit;
+  /**
+   * The pace all requests of the process share. A request it refuses is never sent
+   * and fails with `RATE_LIMITED`. Default: none, every request is sent at once.
+   */
+  pace?: Pace;
 }
 
 /**
@@ -98,7 +109,7 @@ export interface CreateHandlerOptions {
  *
  * @param config - Validated Kanboard connection config (from `loadEnv()`).
  * @param opts   - Optional overrides: `logger` injection, `eagerGetMe`, and the
- *                 `signal`, `followRedirects` and `answerLimit` of the API client.
+ *                 `signal`, `followRedirects`, `answerLimit` and `pace` of the API client.
  * @returns      - {@link HandlerBundle} — all three components, ready for use.
  *
  * @throws {ConfigError} when config is invalid (delegated to `ApiClient` ctor).
@@ -126,6 +137,7 @@ export function createHandler(
     ...(opts?.signal === undefined ? {} : { signal: opts.signal }),
     ...(opts?.followRedirects === undefined ? {} : { followRedirects: opts.followRedirects }),
     ...(opts?.answerLimit === undefined ? {} : { answerLimit: opts.answerLimit }),
+    ...(opts?.pace === undefined ? {} : { pace: opts.pace }),
   });
 
   // 3. Construct KanboardHandler.

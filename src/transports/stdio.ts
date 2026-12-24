@@ -47,7 +47,7 @@ import { KANBOARD_MCP_VERSION } from "../shared/constants.js";
 export async function runStdio(env: NodeJS.ProcessEnv = process.env): Promise<void> {
   // 1. Bootstrap — loads env, wires handler, builds server, registers tools.
   //    parsedEnv is null when running in DEGRADED mode (credentials missing).
-  const { server, parsedEnv, logger, readOnly } = bootstrap(env);
+  const { server, parsedEnv, logger, readOnly, pace } = bootstrap(env);
 
   // 2. Startup banner — all fields go to stderr via pino; no credential material.
   //    Format: kanboard-mcp v<x.y.z> | node v22 | target=<host> | mode=<personal|app>
@@ -116,6 +116,8 @@ export async function runStdio(env: NodeJS.ProcessEnv = process.env): Promise<vo
   } finally {
     process.off("SIGINT", shutdown);
     process.off("SIGTERM", shutdown);
+    // The client is gone: nothing that still waits for its turn is sent for it any more.
+    pace?.stop();
     logger.info("kanboard-mcp server stopping");
   }
 }
