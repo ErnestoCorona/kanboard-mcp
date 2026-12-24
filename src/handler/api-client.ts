@@ -243,6 +243,13 @@ export function isAnswerTooLarge(err: unknown): boolean {
   return err instanceof KanboardApiError && TOO_LARGE_ANSWERS.has(err);
 }
 
+/** Errors of requests that were not sent, because their caller left while they waited. */
+const WITHDRAWN = new WeakSet<object>();
+
+function isWithdrawn(err: unknown): boolean {
+  return typeof err === "object" && err !== null && WITHDRAWN.has(err);
+}
+
 const BYTES_PER_MIB = 1024 * 1024;
 
 /** First size of the buffer an answer is collected in, unless its first chunk is larger. */
@@ -510,7 +517,7 @@ export class ApiClient {
           throw err;
         }
 
-        if (this.#isCancelled()) {
+        if (this.#isCancelled() || isWithdrawn(err)) {
           // Nobody waits for the result any more: no retry, and nothing to report as a failure.
           this.#logger.debug({ method }, "json-rpc call cancelled");
           throw err;
@@ -598,7 +605,7 @@ export class ApiClient {
           throw err;
         }
 
-        if (this.#isCancelled()) {
+        if (this.#isCancelled() || isWithdrawn(err)) {
           this.#logger.debug({ count: calls.length }, "json-rpc batch cancelled");
           throw err;
         }
@@ -676,10 +683,14 @@ export class ApiClient {
         withdrawn,
       );
     } catch (err) {
+      // Refused by the pace, or sent and failed.
+      if (err instanceof KanboardApiError) throw err;
       // The caller left while the request waited for its turn.
       const hasLeft = this.#isCancelled() || withdrawn?.aborted === true;
-      if (hasLeft && !(err instanceof KanboardApiError)) throw this.#cancelledError(methodCtx, err);
-      throw err;
+      if (!hasLeft) throw err;
+      const cancelled = this.#cancelledError(methodCtx, err);
+      WITHDRAWN.add(cancelled);
+      throw cancelled;
     }
   }
 

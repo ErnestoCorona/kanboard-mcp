@@ -167,7 +167,7 @@ describe("the stdio server", () => {
 describe("a tool call that its client cancels", () => {
   const PROJECT = { id: "1", name: "P", identifier: "", description: "", is_active: "1", is_public: "0", is_private: "0", token: "", owner_id: "0", start_date: "0", end_date: "0", url: "http://kanboard.invalid/1" };
   const COLUMN = { id: "5", title: "C", position: "1", project_id: "1", task_limit: "0", description: "", hide_in_dashboard: "0" };
-  const answers: Record<string, unknown> = { getMe: ME, getProjectById: PROJECT, getColumn: COLUMN, createTask: 9 };
+  const answers: Record<string, unknown> = { getMe: ME, getProjectById: PROJECT, getColumn: COLUMN, createTask: 9, getTimezone: "Europe/Berlin" };
   const answer: Reply = ({ method }) => ({ result: answers[method] ?? true });
   const count = (fake: { requests: string[][] }, method: string): number =>
     fake.requests.flat().filter((m) => m === method).length;
@@ -232,6 +232,43 @@ describe("a tool call that its client cancels", () => {
     expect(await second.result).toContain("9");
     await new Promise((resolve) => setTimeout(resolve, 400));
     expect(count(fake, "createTask")).toBe(1);
+  });
+
+  it("does not send its batch any more, whatever dates the tasks have", async () => {
+    const { fake, running, start } = await busy(500);
+    const calls = [undefined, "2027-01-01 10:00", "2027-01-01T10:00:00Z"].map((date_due) =>
+      start("create_tasks_batch", { project_id: 1, tasks: [{ title: "T", date_due }] }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    for (const { cancel } of calls) cancel();
+    await Promise.all(running);
+    await new Promise((resolve) => setTimeout(resolve, 1_500));
+
+    expect(count(fake, "getTimezone")).toBe(1); // of the instant, read on its own
+    expect(count(fake, "createTask")).toBe(0);
+  });
+
+  it("still counts as a failure when its write is being sent already and fails", async () => {
+    const fake = await kanboard((call) => (call.method === "closeTask" ? 503 : answer(call)), 300);
+    const { client } = await startStdio(fake.url);
+    await vi.waitFor(() => {
+      expect([fake.requests.length, fake.load.open]).toEqual([1, 0]);
+    }, 5_000);
+    const controller = new AbortController();
+    const close = (signal?: AbortSignal) =>
+      client
+        .callTool({ name: "close_task", arguments: { task_id: 1 } }, undefined, signal && { signal })
+        .then(textOf, () => "cancelled");
+    const running = Array.from({ length: 4 }, () => close(controller.signal));
+    await vi.waitFor(() => {
+      expect(fake.load.open).toBe(4);
+    });
+    controller.abort();
+    expect(await Promise.all(running)).toEqual(Array(4).fill("cancelled"));
+
+    expect(await close()).toContain("503"); // the fifth failure in a row
+    expect(await close()).toMatch(/^RATE_LIMITED .* failed, several times in a row/);
+    expect(count(fake, "closeTask")).toBe(5);
   });
 });
 
