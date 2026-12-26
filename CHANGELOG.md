@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.2] — 2026-12-26
+
+### Fixed
+
+- **A write whose answer is dropped by the answer limits of the HTTP transport says that it may be stored.** Its error said `Repeat the call in a moment` or `Narrow the request`, although Kanboard had answered, so repeating a create could make a duplicate. Both texts now end with `The write may be stored: check before a retry` for a write. The texts of a read, the error code (`UPSTREAM_ERROR`) and the limits are unchanged ([Errors](./docs/reference/errors.md#codes)).
+- **Refusals no longer make their own pause longer** (stdio). Requests that were under way when the pause after 6 refusals (HTTP 400, 401, 403, 404) began, and were refused too, each started that minute again. Now the pause lasts 1 minute from its beginning, as it already was for failures ([The pace over stdio](./docs/explanation/retry-and-redaction.md#the-pace-over-stdio)).
+- **A `move_task_position` that was not sent keeps the columns and swimlanes the server remembers** (stdio). When the tool call was cancelled while its move waited, or the move was refused with `RATE_LIMITED`, the next call that needed these lists read them again: up to two more requests, just when Kanboard is to be spared. After a move that was sent and failed they are read again, as before.
+
 ## [0.6.1] — 2026-12-26
 
 ### Fixed
@@ -347,6 +355,7 @@ SDD change: `mcp-kanboard-v0.3.0-public-ready` (engram topic family `sdd/mcp-kan
 - Integration tests against a live Kanboard instance have not been executed; OQ-01 (JSON-RPC batch support) is verified by harness but pending real-instance confirmation.
 - 7 backlog items deferred to v0.2 — see `v0.2-backlog.md`.
 
+[0.6.2]: https://github.com/ErnestoCorona/kanboard-mcp/releases/tag/v0.6.2
 [0.6.1]: https://github.com/ErnestoCorona/kanboard-mcp/releases/tag/v0.6.1
 [0.6.0]: https://github.com/ErnestoCorona/kanboard-mcp/releases/tag/v0.6.0
 [0.5.1]: https://github.com/ErnestoCorona/kanboard-mcp/releases/tag/v0.5.1

@@ -65,6 +65,8 @@ An agent can call many tools at once, and go on when they fail. On 2026-12-24 a 
 | HTTP 429 | 1 | Nothing is sent for as long as `Retry-After` says, up to 10 minutes; for 1 minute when it says nothing usable |
 | Waiting for a turn | 30 seconds | The request is refused, at once when it is known to take that long |
 
+A pause for failures gets no longer when requests that were under way at its beginning fail too. The same holds for a pause for refusals and requests that are refused.
+
 The limits are fixed: there is no setting for them. The start of a pause is logged with level `warn`.
 
 ### What counts
@@ -80,6 +82,8 @@ What counts is what a guard in front of Kanboard would see:
 The wait of up to 30 seconds is per request, and a tool call can need several. It is not part of `KANBOARD_TIMEOUT_MS`: that time starts when the request is sent.
 
 A refused request is not sent later either. A write that goes out minutes later could happen after its caller has given up and tried again, and we would be back at the duplicate from [above](#the-problem-with-retrying-writes). For the same reason, requests that still wait when the server gets `SIGTERM` or `SIGINT` are not sent, nor are those that waited while the computer slept, nor the writes of a tool call that its client has cancelled. A read of a cancelled call is still sent, because other calls can wait for the same one. What is being sent already is not taken back. When a client only closes stdin, what it has asked for is still done, at the pace and within its limits.
+
+A `move_task_position` that was not sent says nothing about the board, so the server keeps the columns and swimlanes it remembers for the project. After a move that was sent and failed it reads them again at the next call that needs them, because a column may have changed.
 
 ### What it does not cover
 

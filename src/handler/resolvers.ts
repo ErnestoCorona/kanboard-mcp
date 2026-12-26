@@ -53,7 +53,8 @@ export interface ResolversOptions {
  * `invalidate(projectId)` drops both column and swimlane entries for a
  * project. Tools call this when a Kanboard mutation against that project
  * returns an error — guards against stale column lists (e.g. a column was
- * renamed between calls).
+ * renamed between calls). Not when the mutation was never sent
+ * (`wasNotSent` in `./api-client.ts`).
  */
 export class Resolvers {
   readonly #handler: KanboardHandler;
@@ -193,8 +194,8 @@ export class Resolvers {
   /**
    * Drop cached entries for a single project.
    *
-   * Tools call this when a Kanboard call against the project fails — protects
-   * against stale column lists (e.g. a column was renamed).
+   * Tools call this when a Kanboard call against the project was sent and
+   * fails — protects against stale column lists (e.g. a column was renamed).
    *
    * @param projectId - Project whose cache entries should be dropped.
    */

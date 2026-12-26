@@ -53,6 +53,6 @@ Understanding-oriented. Read these when you want to know how the server thinks.
 
 ## What's not in these docs (yet)
 
-- Webhooks and IMAP-to-task ingestion — coming in v0.5.
+- Webhooks and IMAP-to-task ingestion — ideas, without a version. What each version brought is in the [roadmap](../README.md#roadmap) and the [changelog](../CHANGELOG.md).
 
 If you'd like to contribute a tutorial or recipe, see [CONTRIBUTING.md](../CONTRIBUTING.md).

@@ -15,13 +15,18 @@
  * - swimlane_id absent, yaml has default → resolveDefaultSwimlaneId called with yamlDefault
  * - swimlane_id explicit → resolveDefaultSwimlaneId NOT called
  * - handler error → resolvers.invalidate(projectId) called; error re-thrown
+ * - a move that was not sent (cancelled while it waited, refused by the pace) keeps the cached
+ *   columns and swimlanes; one that was sent and failed empties them
  * - Zod: extra fields rejected (.strict())
  * - Zod: position must be ≥ 1
  */
 
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import pino from "pino";
+import { createHandler, Pace } from "../../../src/handler/index.js";
+import { inToolCall } from "../../../src/handler/tool-call.js";
 import { moveTaskPositionTool } from "../../../src/tools/move-task-position.js";
-import { KanboardApiError, NotFoundError, ValidationError } from "../../../src/shared/errors.js";
+import { KanboardApiError, NotFoundError, RateLimitedError, ValidationError } from "../../../src/shared/errors.js";
 import type { KanboardHandler } from "../../../src/handler/kanboard.js";
 import type { Resolvers } from "../../../src/handler/resolvers.js";
 
@@ -237,6 +242,114 @@ describe("move_task_position — handler error → invalidate called", () => {
     ).rejects.toBeInstanceOf(KanboardApiError);
 
     expect(invalidateMock).toHaveBeenCalledWith(12);
+  });
+});
+
+describe("move_task_position — the cached columns and swimlanes after a failure (stdio)", () => {
+  type Answer = () => Promise<Response> | { result: unknown };
+  const lists: Record<string, unknown> = {
+    getColumns: [{ id: "5", project_id: "12", title: "Done", position: "1", hide_in_dashboard: "0" }],
+    getActiveSwimlanes: [{ id: "3", project_id: "12", name: "Default", position: "1", is_active: "1" }],
+  };
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  /** A paced client that has the columns and swimlanes of project 12 in its cache. */
+  async function cached(writes: Record<string, Answer>) {
+    const asked: string[] = [];
+    vi.stubGlobal("fetch", (_url: string, init: { body: string }) => {
+      const { id, method } = JSON.parse(init.body) as { id: number; method: string };
+      asked.push(method);
+      const answer = writes[method]?.() ?? { result: lists[method] };
+      return answer instanceof Promise ? answer : Promise.resolve(Response.json({ jsonrpc: "2.0", id, ...answer }));
+    });
+    const logger = pino({ level: "silent" });
+    const { handler, resolvers } = createHandler(
+      { url: "http://kanboard.invalid", apiToken: "t", mode: "personal", username: "ana" },
+      { logger, eagerGetMe: false, pace: new Pace(logger) },
+    );
+    /** What a later call gets, and how often each list has been read for it so far. */
+    const lookUp = async (): Promise<unknown[]> => [
+      await resolvers.resolveColumnIdByName(12, "Done"),
+      await resolvers.resolveDefaultSwimlaneId(12),
+      count("getColumns"),
+      count("getActiveSwimlanes"),
+    ];
+    const count = (method: string): number => asked.filter((m) => m === method).length;
+    const move = (signal?: AbortSignal): Promise<unknown> =>
+      inToolCall(signal, () =>
+        moveTaskPositionTool.handler({ task_id: 10, column_name: "Done" }, { handler, resolvers }),
+      ).catch((err: unknown) => err);
+    expect(await lookUp()).toEqual([5, 3, 1, 1]);
+    return { handler, move, lookUp, count };
+  }
+
+  it("keeps them when the tool call was cancelled while its move waited", async () => {
+    let release = (): void => undefined;
+    const released = new Promise<void>((resolve) => (release = resolve));
+    const t = await cached({ closeTask: () => released.then(() => new Response(null, { status: 500 })) });
+    const running = Array.from({ length: 4 }, (_, i) => t.handler.closeTask(i + 1).catch(() => "failed"));
+    const controller = new AbortController();
+    const move = t.move(controller.signal);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect([t.count("closeTask"), t.count("moveTaskPosition")]).toEqual([4, 0]); // It waits.
+    controller.abort();
+
+    const err = await move;
+    expect(err).toBeInstanceOf(KanboardApiError);
+    expect(err).toMatchObject({
+      method: "moveTaskPosition",
+      message: "Request cancelled: its caller is gone or the server is shutting down.",
+    });
+    release();
+    await Promise.all(running);
+    expect(await t.lookUp()).toEqual([5, 3, 1, 1]);
+    expect(t.count("moveTaskPosition")).toBe(0);
+  });
+
+  it("keeps them when the pace refused the move", async () => {
+    const t = await cached({ closeTask: () => Promise.resolve(new Response(null, { status: 429 })) });
+    await expect(t.handler.closeTask(1)).rejects.toMatchObject({ code: 429 });
+
+    const err = await t.move();
+    expect(err).toBeInstanceOf(RateLimitedError);
+    expect(err).toMatchObject({
+      method: "moveTaskPosition",
+      message:
+        "This request was not sent: Kanboard asked for fewer requests. Going on could get this whole network " +
+        "locked out of the server. Wait 60 seconds before the next call, then make fewer calls at the same time.",
+    });
+    expect(await t.lookUp()).toEqual([5, 3, 1, 1]);
+    expect(t.count("moveTaskPosition")).toBe(0);
+  });
+
+  it("reads them again when Kanboard refused the move", async () => {
+    const t = await cached({ moveTaskPosition: () => ({ result: false }) });
+
+    const err = await t.move();
+    expect(err).toBeInstanceOf(KanboardApiError);
+    expect(err).toMatchObject({ method: "moveTaskPosition" });
+    expect(t.count("moveTaskPosition")).toBe(1);
+    expect(await t.lookUp()).toEqual([5, 3, 2, 2]);
+  });
+
+  it("reads them again when the tool call was cancelled after its move was sent, and that failed", async () => {
+    const controller = new AbortController();
+    const t = await cached({
+      moveTaskPosition: () => {
+        controller.abort();
+        return Promise.reject(new TypeError("fetch failed"));
+      },
+    });
+
+    expect(await t.move(controller.signal)).toMatchObject({
+      method: "moveTaskPosition",
+      message: "Network error: fetch failed",
+    });
+    expect(t.count("moveTaskPosition")).toBe(1);
+    expect(await t.lookUp()).toEqual([5, 3, 2, 2]);
   });
 });
 
