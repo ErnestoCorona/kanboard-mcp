@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **An answer with a PHP message in front of it is read.** When PHP shows its messages (`display_errors`), Kanboard can write a warning before the JSON of an answer, for example when a plugin fails on two requests at the same time. Such a call failed with `Server returned non-JSON response` although Kanboard had executed it, so repeating a create made a duplicate, and five of them in a row started a pause. Now the answer after the message is used, if it is complete and has the id of the request. The log says that something was skipped, without its text. Applies to stdio and HTTP ([Errors](./docs/reference/errors.md#codes)).
+- **A write whose answer cannot be read says that it may be stored**: `The write may be stored: check before repeating it` follows `Server returned non-JSON response` and the other errors of an HTTP 200 answer that is not the expected one. The error code is unchanged (`UPSTREAM_ERROR`).
+
 ## [0.6.0] — 2026-12-24
 
 ### Added

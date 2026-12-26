@@ -73,7 +73,7 @@ What counts is what a guard in front of Kanboard would see:
 
 - **One HTTP request**, whether it carries one JSON-RPC call or a batch of many. Every try of a read is a request of its own, so two reads that find Kanboard down are enough for the first pause.
 - **The HTTP status.** A JSON-RPC error inside HTTP 200 is an answer: neither a failure nor a refusal.
-- **An answer that can be read.** HTTP 200 with a body that breaks off or is not JSON is a failure.
+- **An answer that can be read.** HTTP 200 with a body that breaks off or is not JSON is a failure. One with a PHP message in front of its JSON [can be read](../reference/errors.md#codes).
 
 ### Waiting, and not sending
 

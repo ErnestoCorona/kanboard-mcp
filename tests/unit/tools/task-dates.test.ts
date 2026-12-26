@@ -331,7 +331,7 @@ describe("B: an instant is written in the timezone getTimezone reports", () => {
       expect(batch.text).toBe(
         `UPSTREAM_ERROR [createTask]: 1 of 4 tasks were written (id 500), ${MAY_BE_OFF} ` +
           'Failed: index 0 "a \\"quoted\\"": createTask returned false (pre-validate inputs); ' +
-          'index 2 "c": Forbidden; index 3 "d": No response for call id 3.',
+          'index 2 "c": Forbidden; index 3 "d": No response for call id 3. The write may be stored: check before repeating it.',
       );
     });
 
@@ -477,7 +477,7 @@ describe.each([
         { index: 1, title: "false", error: { code: "API_ERROR" } },
         { index: 2, title: "forbidden", error: { code: "API_ERROR", message: "Forbidden" } },
         { index: 3, title: "invalid", error: { code: "RPC_ERROR", message: "Invalid params" } },
-        { index: 4, title: "lost", error: { code: "RPC_ERROR", message: "No response for call id 4" } },
+        { index: 4, title: "lost", error: { code: "RPC_ERROR", message: "No response for call id 4. The write may be stored: check before repeating it" } },
       ],
     });
   });

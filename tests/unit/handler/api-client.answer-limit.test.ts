@@ -2,8 +2,8 @@
  * The `answerLimit` option of the API client (T16, finding F1): with it the
  * body of a Kanboard answer is read as a stream and counted, against a cap per
  * answer and against whatever `reserve` stands for (the HTTP transport: the
- * Kanboard bytes all requests in flight hold together). Without it nothing
- * changes: the answer is read with `res.json()`, as stdio always did.
+ * Kanboard bytes all requests in flight hold together). Without it
+ * (stdio) an answer of any size is read whole.
  *
  * `fetch` is injected: every answer is a real `Response` over a stream the
  * test feeds chunk by chunk, so it can tell how much of it was read and
@@ -375,12 +375,15 @@ describe("answerLimit: an answer that cannot be used", () => {
     expect(limited.fetchImpl).toHaveBeenCalledTimes(1);
   });
 
-  it("that breaks off while it is read is unchanged without the option (stdio): not JSON", async () => {
+  it("that breaks off while it is read is not JSON without the option (stdio)", async () => {
     const plain = client([fed([bytes('{"jsonrpc":"2.0",'), new Error("socket hang up")]).response]);
 
     const without = await failure(plain.api.call("createTask", { title: "t" }));
 
-    expect([without.message, without.code]).toEqual(["Server returned non-JSON response", -32700]);
+    expect([without.message, without.code]).toEqual([
+      "Server returned non-JSON response. The write may be stored: check before repeating it",
+      -32700,
+    ]);
   });
 
   it("whose caller is gone while it is read fails as cancelled, and gives its bytes back", async () => {
@@ -669,13 +672,13 @@ describe("isAnswerTooLarge (T18, finding B)", () => {
 });
 
 describe("without answerLimit nothing changes (stdio)", () => {
-  it("the answer is read with res.json(): the body is never touched as a stream", async () => {
-    const json = vi.fn(() => Promise.resolve({ jsonrpc: "2.0", id: 1, result: "1.2.59" }));
+  it("the answer is read with res.text(): the body is never touched as a stream", async () => {
+    const text = vi.fn(() => Promise.resolve(ok(1, "1.2.59")));
     const response = {
       ok: true,
       status: 200,
       headers: new Headers({ "Content-Length": String(900 * MIB) }),
-      json,
+      text,
       get body(): never {
         throw new Error("the body must not be read as a stream without answerLimit");
       },
@@ -683,7 +686,7 @@ describe("without answerLimit nothing changes (stdio)", () => {
     const { api } = client([response as unknown as Response]);
 
     await expect(api.call("getVersion")).resolves.toBe("1.2.59");
-    expect(json).toHaveBeenCalledTimes(1);
+    expect(text).toHaveBeenCalledTimes(1);
   });
 
   it("an answer of any size is taken, whatever length it declares", async () => {

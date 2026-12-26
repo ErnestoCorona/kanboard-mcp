@@ -23,6 +23,8 @@
  * - Exponential backoff: [300ms, 900ms]
  * - HTTP error → typed error mapping (two levels: transport + JSON-RPC)
  * - Batch response alignment by id (Kanboard may return results out of order)
+ * - PHP messages in front of the JSON of an answer (`display_errors`) are skipped
+ * - The answer of a write that cannot be read: the error says that it may be stored
  * - Logging (safe: only method name, param keys — NEVER the full params or auth header)
  *
  * This class is intentionally method-agnostic. It does NOT know about
@@ -73,8 +75,8 @@ import { createLogger } from "../shared/logger.js";
  *                  `Authorization` header to the same origin). `false`: a 3xx answer is an
  *                  error that tells the operator to set `KANBOARD_URL` to the final URL.
  * @param answerLimit - Optional. Bounds what an answer of Kanboard may cost: see
- *                  {@link AnswerLimit}. Without it an answer of any size is read with
- *                  `Response.json()`, as it always was (stdio).
+ *                  {@link AnswerLimit}. Without it an answer of any size is read whole
+ *                  (stdio).
  * @param pace    - Optional. The pace of all requests of this process: see {@link Pace}. A
  *                  request it refuses fails with a `RateLimitedError` and is never sent.
  *                  Without it (HTTP transport) every request is sent at once.
@@ -111,7 +113,8 @@ export interface ApiClientOptions {
  * its headers came: the time limit of the attempt as a `TimeoutError`
  * (`TIMEOUT`, not retried), a connection that breaks off as a network error
  * (`UPSTREAM_ERROR`, retried for an idempotent method). A body that arrived
- * whole and is not JSON fails as `Server returned non-JSON response`.
+ * whole and is not JSON (see {@link parseAnswer}) fails as `Server returned
+ * non-JSON response`.
  *
  * The bytes of an answer that was taken stay reserved: whoever gave the limit
  * knows how long the data lives. Only a complete body is decoded and parsed.
@@ -248,6 +251,40 @@ const WITHDRAWN = new WeakSet<object>();
 
 function isWithdrawn(err: unknown): boolean {
   return typeof err === "object" && err !== null && WITHDRAWN.has(err);
+}
+
+/** Added to the error of a write whose answer cannot be read: Kanboard has executed it, or not. */
+const MAYBE_STORED = ". The write may be stored: check before repeating it";
+
+/** The error text for an answer that cannot be read: `text`, and for a write what that means. */
+function unreadable(text: string, isWrite: boolean): string {
+  return isWrite ? `${text}${MAYBE_STORED}` : text;
+}
+
+/** How the JSON-RPC server of Kanboard starts an answer, single or batch. */
+const ANSWER_START = /\[?\{"jsonrpc":/;
+
+/**
+ * Parse the text of an answer. When it is not JSON, what comes before the first
+ * JSON-RPC envelope is skipped: PHP with `display_errors` on writes its warnings
+ * there, and the call was executed all the same. The rest must be JSON up to its
+ * end, and the caller still checks the ids, so nothing but the answer is taken.
+ *
+ * @returns the parsed value, and how many characters were skipped before it.
+ * @throws the `SyntaxError` of the whole text when there is no answer in it.
+ */
+function parseAnswer(text: string): { value: unknown; skipped: number } {
+  try {
+    return { value: JSON.parse(text) as unknown, skipped: 0 };
+  } catch (err) {
+    const start = text.search(ANSWER_START);
+    if (start <= 0) throw err;
+    try {
+      return { value: JSON.parse(text.slice(start)) as unknown, skipped: start };
+    } catch {
+      throw err;
+    }
+  }
 }
 
 const BYTES_PER_MIB = 1024 * 1024;
@@ -469,7 +506,7 @@ export class ApiClient {
         if (Array.isArray(raw)) {
           const err = new KanboardApiError(
             method,
-            "Response shape mismatch: expected single envelope, got array",
+            unreadable("Response shape mismatch: expected single envelope, got array", !idempotent),
             { code: -32700 },
           );
           this.#logger.error({ method, code: -32700, message: err.message }, "json-rpc shape error");
@@ -477,7 +514,9 @@ export class ApiClient {
         }
 
         if (!isObject(raw)) {
-          const err = new KanboardApiError(method, "Server returned non-JSON response", { code: -32700 });
+          const err = new KanboardApiError(method, unreadable("Server returned non-JSON response", !idempotent), {
+            code: -32700,
+          });
           this.#logger.error({ method, code: -32700, message: err.message }, "json-rpc parse error");
           throw err;
         }
@@ -486,7 +525,7 @@ export class ApiClient {
 
         // Validate id matches
         if (envelope.id !== requestId) {
-          const err = new KanboardApiError(method, "Mismatched request id", { code: -32700 });
+          const err = new KanboardApiError(method, unreadable("Mismatched request id", !idempotent), { code: -32700 });
           this.#logger.error({ method, code: -32700, message: err.message }, "json-rpc id mismatch");
           throw err;
         }
@@ -504,7 +543,9 @@ export class ApiClient {
         }
 
         // Malformed envelope (no result, no error)
-        const err = new KanboardApiError(method, "Server returned non-JSON response", { code: -32700 });
+        const err = new KanboardApiError(method, unreadable("Server returned non-JSON response", !idempotent), {
+          code: -32700,
+        });
         this.#logger.error({ method, code: -32700, message: err.message }, "json-rpc malformed envelope");
         throw err;
 
@@ -588,7 +629,7 @@ export class ApiClient {
         if (!Array.isArray(raw)) {
           const err = new KanboardApiError(
             methodCtx,
-            "Response shape mismatch: expected array for batch, got single envelope",
+            unreadable("Response shape mismatch: expected array for batch, got single envelope", !allIdempotent),
             { code: -32700 },
           );
           this.#logger.error({ code: -32700, message: err.message }, "json-rpc batch shape error");
@@ -673,12 +714,12 @@ export class ApiClient {
    * is, because other calls can wait for the same one (the project, the user).
    */
   async #doFetch(body: string, methodCtx: string, isWrite: boolean): Promise<unknown> {
-    if (this.#pace === undefined) return this.#send(body, methodCtx);
+    if (this.#pace === undefined) return this.#send(body, methodCtx, isWrite);
     const withdrawn = isWrite ? toolCallSignal() : undefined;
     try {
       return await this.#pace.run(
         methodCtx,
-        (answered) => this.#send(body, methodCtx, answered),
+        (answered) => this.#send(body, methodCtx, isWrite, answered),
         this.#signal,
         withdrawn,
       );
@@ -703,6 +744,7 @@ export class ApiClient {
   async #send(
     body: string,
     methodCtx: string,
+    isWrite: boolean,
     answered?: (res: Response) => void,
   ): Promise<unknown> {
     // A cancelled client sends nothing more, not even a request that would be aborted at once.
@@ -793,28 +835,40 @@ export class ApiClient {
       );
     }
 
-    // With a limit the body is counted while it is read; without one, read as it always was.
-    if (this.#answerLimit !== undefined) return this.#readLimited(res, methodCtx, this.#answerLimit, timeout);
+    // With a limit the body is counted while it is read; without one, read whole.
+    if (this.#answerLimit !== undefined) {
+      return this.#readLimited(res, methodCtx, isWrite, this.#answerLimit, timeout);
+    }
 
-    // Parse JSON body
-    let parsed: unknown;
     try {
-      parsed = await res.json();
+      return this.#parse(await res.text(), methodCtx);
     } catch (err) {
       if (this.#isCancelled()) throw this.#cancelledError(methodCtx, err);
       throw new KanboardApiError(
         methodCtx,
-        "Server returned non-JSON response",
+        unreadable("Server returned non-JSON response", isWrite),
         { code: -32700, cause: err },
       );
     }
+  }
 
-    return parsed;
+  /** {@link parseAnswer}, and a line in the log when something had to be skipped. */
+  #parse(text: string, methodCtx: string): unknown {
+    const { value, skipped } = parseAnswer(text);
+    if (skipped > 0) {
+      // Not the text itself: it holds paths of the server, and may hold data of a task.
+      this.#logger.warn(
+        { method: methodCtx, skippedCharacters: skipped },
+        "Kanboard wrote something in front of its JSON answer, probably a PHP message: it was skipped. " +
+          "Switch display_errors off in the PHP of Kanboard; its error log has the message",
+      );
+    }
+    return value;
   }
 
   /**
-   * Read the body of a successful answer within `limit` and parse it: what
-   * `Response.json()` does, but chunk by chunk, so that an answer above the
+   * Read the body of a successful answer within `limit` and parse it: as
+   * without a limit, but chunk by chunk, so that an answer above the
    * limit, or one `limit.reserve` has no room for, is dropped as soon as that
    * is known instead of being read to its end.
    *
@@ -828,6 +882,7 @@ export class ApiClient {
   async #readLimited(
     res: Response,
     methodCtx: string,
+    isWrite: boolean,
     limit: AnswerLimit,
     timeout: AbortSignal,
   ): Promise<unknown> {
@@ -856,10 +911,10 @@ export class ApiClient {
           answer.append(value);
         }
       }
-      // As `Response.json()` decodes: UTF-8, a byte order mark dropped, invalid bytes replaced.
+      // As `Response.text()` decodes: UTF-8, a byte order mark dropped, invalid bytes replaced.
       const text = new TextDecoder().decode(answer.bytes());
       answer.clear();
-      return JSON.parse(text) as unknown;
+      return this.#parse(text, methodCtx);
     } catch (err) {
       answer.clear();
       void reader?.cancel().catch(() => undefined);
@@ -871,7 +926,7 @@ export class ApiClient {
       if (err instanceof KanboardApiError) throw err;
       throw new KanboardApiError(
         methodCtx,
-        "Server returned non-JSON response",
+        unreadable("Server returned non-JSON response", isWrite),
         { code: -32700, cause: err },
       );
     }
@@ -915,12 +970,13 @@ export class ApiClient {
 
     return calls.map((call) => {
       const resp = byId.get(call.id);
+      const isWrite = !isIdempotentMethod(call.method);
       if (resp === undefined) {
         // Missing response for this call id
         return {
           ok: false as const,
           index: call.id,
-          error: { code: -32700, message: `No response for call id ${String(call.id)}` },
+          error: { code: -32700, message: unreadable(`No response for call id ${String(call.id)}`, isWrite) },
         };
       }
 
@@ -944,7 +1000,7 @@ export class ApiClient {
       return {
         ok: false as const,
         index: call.id,
-        error: { code: -32700, message: "Malformed batch response item" },
+        error: { code: -32700, message: unreadable("Malformed batch response item", isWrite) },
       };
     });
   }
