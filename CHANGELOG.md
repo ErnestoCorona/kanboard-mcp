@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.2] — 2026-12-26
+
 ### Fixed
 
 - **A write whose answer is dropped by the answer limits of the HTTP transport says that it may be stored.** Its error said `Repeat the call in a moment` or `Narrow the request`, although Kanboard had answered, so repeating a create could make a duplicate. Both texts now end with `The write may be stored: check before a retry` for a write. The texts of a read, the error code (`UPSTREAM_ERROR`) and the limits are unchanged ([Errors](./docs/reference/errors.md#codes)).
@@ -353,6 +355,7 @@ SDD change: `mcp-kanboard-v0.3.0-public-ready` (engram topic family `sdd/mcp-kan
 - Integration tests against a live Kanboard instance have not been executed; OQ-01 (JSON-RPC batch support) is verified by harness but pending real-instance confirmation.
 - 7 backlog items deferred to v0.2 — see `v0.2-backlog.md`.
 
+[0.6.2]: https://github.com/ErnestoCorona/kanboard-mcp/releases/tag/v0.6.2
 [0.6.1]: https://github.com/ErnestoCorona/kanboard-mcp/releases/tag/v0.6.1
 [0.6.0]: https://github.com/ErnestoCorona/kanboard-mcp/releases/tag/v0.6.0
 [0.5.1]: https://github.com/ErnestoCorona/kanboard-mcp/releases/tag/v0.5.1
