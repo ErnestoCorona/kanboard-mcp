@@ -78,7 +78,7 @@ For `create_tasks_batch` the text has the ids of the created tasks and, when oth
 **A write whose answer cannot be read.** Kanboard answered with HTTP 200, but the answer is not JSON, broke off (stdio), or is not the answer to this request. Kanboard may have executed the write all the same, so the text says so:
 
 ```text
-UPSTREAM_ERROR [<method>]: Server returned non-JSON response. The write may be stored: check before repeating it
+UPSTREAM_ERROR [<method>]: Server returned non-JSON response. The write may be stored: check before a retry
 ```
 
 Look for the task, comment or change first; repeating a create that was stored makes a duplicate. The sentence also follows `Mismatched request id`, `Response shape mismatch: …`, and `No response for call id <n>` and `Malformed batch response item` for a write inside a batch. It is not added to other failures of a write after which Kanboard may have stored it as well: a `TIMEOUT`, a network error, HTTP 5xx, and over HTTP an answer above the limits of the server ([why writes are not retried](../explanation/retry-and-redaction.md#the-problem-with-retrying-writes)).

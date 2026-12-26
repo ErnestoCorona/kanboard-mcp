@@ -254,7 +254,7 @@ function isWithdrawn(err: unknown): boolean {
 }
 
 /** Added to the error of a write whose answer cannot be read: Kanboard has executed it, or not. */
-const MAYBE_STORED = ". The write may be stored: check before repeating it";
+const MAYBE_STORED = ". The write may be stored: check before a retry";
 
 /** The error text for an answer that cannot be read: `text`, and for a write what that means. */
 function unreadable(text: string, isWrite: boolean): string {

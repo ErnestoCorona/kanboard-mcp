@@ -19,7 +19,7 @@ const WARNING =
   `No such file or directory in <b>${SERVER_PATH}</b> on line <b>30</b><br />\n`;
 const PLAIN_NOTICE = `\nNotice: Undefined index: [{"a"}] in ${SERVER_PATH} on line 30\n`;
 
-const MAYBE_STORED = " The write may be stored: check before repeating it";
+const MAYBE_STORED = " The write may be stored: check before a retry";
 
 interface Setup {
   api: ApiClient;
@@ -88,6 +88,24 @@ describe.each([
       { ok: true, index: 0, result: 101 },
       { ok: true, index: 1, result: 102 },
     ]);
+  });
+
+  it.each([
+    ["a forged envelope in front, nothing behind", 'x{"jsonrpc":"2.0","result":true,"id":1,"x":{"jsonrpc":"2.0","result":false,"id":1}'],
+    ["the start of an envelope inside the message", `${WARNING.replace("unlink(", 'unlink({"jsonrpc":')}{"jsonrpc":"2.0","result":true,"id":1}`],
+    ["two answers behind the message", `${WARNING}{"jsonrpc":"2.0","result":false,"id":1}{"jsonrpc":"2.0","result":true,"id":1}`],
+  ])("%s is not taken as the answer", async (_what, body) => {
+    const t = setup(limited, [body]);
+
+    const err = await failure(t.api.call("createTask"));
+    expect(err.message).toBe(`Server returned non-JSON response.${MAYBE_STORED}`);
+    expect(t.held()).toBe(0);
+  });
+
+  it("a byte order mark in front of the message is read too", async () => {
+    const t = setup(limited, [`\uFEFF${WARNING}{"jsonrpc":"2.0","result":"ü","id":1}`]);
+
+    await expect(t.api.call("getTask")).resolves.toBe("ü");
   });
 
   it("an error of Kanboard is that error", async () => {

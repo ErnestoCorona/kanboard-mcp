@@ -381,7 +381,7 @@ describe("answerLimit: an answer that cannot be used", () => {
     const without = await failure(plain.api.call("createTask", { title: "t" }));
 
     expect([without.message, without.code]).toEqual([
-      "Server returned non-JSON response. The write may be stored: check before repeating it",
+      "Server returned non-JSON response. The write may be stored: check before a retry",
       -32700,
     ]);
   });
