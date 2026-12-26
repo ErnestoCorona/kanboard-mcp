@@ -60,7 +60,7 @@ An HTTP 429 of Kanboard itself is something else: that request was sent, and fai
 
 **A task that was written, with a date that may be off.** `UPSTREAM_ERROR [createTask]: Task 101 was written, but Kanboard did not confirm the timezone the dates were converted to, so a date may be off. …` (also `[updateTask]`, and for `create_tasks_batch`, see below) means that Kanboard's timezone changed between the question and the write of a [date with an offset](./tools.md#task-dates). The write went through: do not repeat the call, read the task and correct its date.
 
-For `create_tasks_batch` the text has the ids of the created tasks and, when others failed, ends with those: `1 of 3 tasks were written (id 101), but … Failed: index 1 "Second": createTask returned false (pre-validate inputs); index 2 "Third": Forbidden.` The index is the position in `tasks`, from 0, as in `failed[].index`; create only these again. At most 20 failures are named, then `and <n> more`; titles are cut at 50 characters and messages at 80.
+For `create_tasks_batch` the text has the ids of the created tasks and, when others failed, ends with those: `1 of 3 tasks were written (id 101), but … Failed: index 1 "Second": createTask returned false (pre-validate inputs); index 2 "Third": Forbidden.` The index is the position in `tasks`, from 0, as in `failed[].index`; create only these again, and those that `may be stored` only after a look at the project. At most 20 failures are named, then `and <n> more`; titles are cut at 50 characters and messages at 80.
 
 **A project by identifier or name.** Kanboard gives the same answer (`false`) when no project has that identifier or name and when one exists but the caller has no access to it. The server cannot tell the two apart and reports both as `NOT_FOUND [getProjectByIdentifier]: Project not found or not accessible.` (or `[getProjectByName]`). This applies to `get_project` with `project_identifier` or `project_name`, and to every tool that takes `project_identifier`.
 
@@ -73,7 +73,17 @@ For `create_tasks_batch` the text has the ids of the created tasks and, when oth
 
 `[<method>]` is the Kanboard method whose answer it was (for a batch, its first method). When it is `getMe`, the result still starts with `UPSTREAM_ERROR`, as for every other `getMe` failure (below). The stdio transport has no such limit.
 
-**An answer that stops arriving (HTTP transport only).** Over HTTP an answer is read as it arrives. One that stops half-way fails like a request that got no answer at all: once `KANBOARD_TIMEOUT_MS` has passed, `TIMEOUT [<method>]: Request timed out after <ms>ms` (not retried); when the connection breaks off, `UPSTREAM_ERROR [<method>]: Network error: <reason>`, which a read retries (see [Retry policy](#retry-policy-summary)). Over stdio such an answer is still `UPSTREAM_ERROR [<method>]: Server returned non-JSON response`, as in 0.3.6.
+**An answer that stops arriving (HTTP transport only).** Over HTTP an answer is read as it arrives. One that stops half-way fails like a request that got no answer at all: once `KANBOARD_TIMEOUT_MS` has passed, `TIMEOUT [<method>]: Request timed out after <ms>ms` (not retried); when the connection breaks off, `UPSTREAM_ERROR [<method>]: Network error: <reason>`, which a read retries (see [Retry policy](#retry-policy-summary)). Over stdio such an answer is `UPSTREAM_ERROR [<method>]: Server returned non-JSON response` (for a write, with the sentence below).
+
+**A write whose answer cannot be read.** Kanboard answered with HTTP 200, but the answer is not JSON, broke off (stdio), or is not the answer to this request. Kanboard may have executed the write all the same, so the text says so:
+
+```text
+UPSTREAM_ERROR [<method>]: Server returned non-JSON response. The write may be stored: check before a retry
+```
+
+Look for the task, comment or change first; repeating a create that was stored makes a duplicate. The sentence also follows `Mismatched request id`, `Response shape mismatch: …`, and `No response for call id <n>` and `Malformed batch response item` for a write inside a batch. It is not added to other failures of a write after which Kanboard may have stored it as well: a `TIMEOUT`, a network error, HTTP 5xx, and over HTTP an answer above the limits of the server ([why writes are not retried](../explanation/retry-and-redaction.md#the-problem-with-retrying-writes)).
+
+**A PHP message in front of the answer** is no error. When PHP shows its messages (`display_errors`), Kanboard's answer can start with one, for example `<b>Warning</b>: unlink(…)` from a plugin. The server skips what comes before the JSON-RPC answer and uses the answer, which must be complete and have the id of the request. The log has a `warn` line without the text of the message. Switch `display_errors` off in the PHP of Kanboard.
 
 **A redirect of the Kanboard endpoint (HTTP transport only).** Over HTTP the server does not follow a redirect of `KANBOARD_URL/jsonrpc.php`; following it would send the caller's request, and to the same origin its credentials, wherever the answer points:
 

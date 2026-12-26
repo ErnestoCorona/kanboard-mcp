@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.1] — 2026-12-26
+
+### Fixed
+
+- **An answer with a PHP message in front of it is read.** When PHP shows its messages (`display_errors`), Kanboard can write a warning before the JSON of an answer, for example when a plugin fails on two requests at the same time. Such a call failed with `Server returned non-JSON response` although Kanboard had executed it, so repeating a create made a duplicate, and five of them in a row started a pause. Now the answer after the message is used, if it is complete and has the id of the request. The log says that something was skipped, without its text. Applies to stdio and HTTP ([Errors](./docs/reference/errors.md#codes)).
+- **A write whose answer cannot be read says that it may be stored**: `The write may be stored: check before a retry` follows `Server returned non-JSON response` and the errors of an answer that does not belong to the request. Not added to a timeout, a network error, HTTP 5xx or the answer limits of the HTTP transport. The error code is unchanged (`UPSTREAM_ERROR`).
+
 ## [0.6.0] — 2026-12-24
 
 ### Added
@@ -340,6 +347,7 @@ SDD change: `mcp-kanboard-v0.3.0-public-ready` (engram topic family `sdd/mcp-kan
 - Integration tests against a live Kanboard instance have not been executed; OQ-01 (JSON-RPC batch support) is verified by harness but pending real-instance confirmation.
 - 7 backlog items deferred to v0.2 — see `v0.2-backlog.md`.
 
+[0.6.1]: https://github.com/ErnestoCorona/kanboard-mcp/releases/tag/v0.6.1
 [0.6.0]: https://github.com/ErnestoCorona/kanboard-mcp/releases/tag/v0.6.0
 [0.5.1]: https://github.com/ErnestoCorona/kanboard-mcp/releases/tag/v0.5.1
 [0.5.0]: https://github.com/ErnestoCorona/kanboard-mcp/releases/tag/v0.5.0
