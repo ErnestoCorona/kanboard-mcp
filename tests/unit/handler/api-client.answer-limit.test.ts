@@ -343,6 +343,46 @@ describe("answerLimit: reserve refuses", () => {
   });
 });
 
+describe("answerLimit: the dropped answer of a write", () => {
+  // Kanboard has answered, so it has executed the write: nothing may invite to repeat it.
+  const CHECK = " The write may be stored: check before a retry";
+  const TOO_LARGE = `Kanboard's answer is larger than this server reads (limit: 100 bytes per answer).${CHECK}`;
+  const NO_ROOM = `This server is holding too much Kanboard data for other requests right now.${CHECK}`;
+  const long = (): Uint8Array[] => chunked(ok(1, "x".repeat(400)), 40);
+
+  it.each([
+    ["declares that it is too large", { "Content-Length": "101" }, 100, Infinity, TOO_LARGE, true, []],
+    ["turns out too large", {}, 100, Infinity, TOO_LARGE, true, [80]],
+    ["finds no room", {}, 10_000, 100, NO_ROOM, false, [80]],
+  ] as const)("that %s: check before a retry, alone and in a batch with a read", async (_what, headers, max, room, text, isTooLarge, givenBack) => {
+    for (const work of ["call", "batch"] as const) {
+      const answer = fed(long(), headers);
+      const books = ledger(max, room);
+      const { api, fetchImpl } = client([answer.response], books.limit);
+
+      const err = await failure(
+        work === "call"
+          ? api.call("createTask", { title: "t" })
+          : api.batch([
+              { id: 0, method: "getTimezone", params: {} },
+              { id: 1, method: "createTask", params: { title: "t" } },
+            ]),
+      );
+
+      expect([err.message, err.code]).toEqual([text, undefined]);
+      expect(err.toMcpToolResult()).toEqual({
+        isError: true,
+        content: [{ type: "text", text: `UPSTREAM_ERROR [${work === "call" ? "createTask" : "getTimezone"}]: ${text}` }],
+      });
+      expect(isAnswerTooLarge(err)).toBe(isTooLarge);
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      expect(answer.cancelled()).toBe(true);
+      expect(books.givenBack).toEqual(givenBack);
+      expect(books.held()).toBe(0);
+    }
+  });
+});
+
 describe("answerLimit: an answer that cannot be used", () => {
   it("that is not JSON fails as without the option, and gives its bytes back", async () => {
     const answer = fed(chunked("<html>not json</html>", 8));

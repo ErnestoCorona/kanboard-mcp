@@ -8,11 +8,13 @@
  * If swimlane_id is absent, it is resolved via Resolvers.resolveDefaultSwimlaneId()
  * using ctx.defaults.swimlaneId (undefined when not in .kanboard.yaml — NOT 0).
  *
- * On handler error, invalidates project cache via resolvers.invalidate(projectId).
+ * On handler error, invalidates project cache via resolvers.invalidate(projectId),
+ * unless the move was not sent at all: that says nothing about the columns.
  */
 
 import { z } from "zod";
 import { ValidationError } from "../shared/errors.js";
+import { wasNotSent } from "../handler/api-client.js";
 import { resolveProjectContext } from "./kanboard-context.js";
 import type { KanboardHandler } from "../handler/kanboard.js";
 import type { Resolvers } from "../handler/resolvers.js";
@@ -143,8 +145,8 @@ export const moveTaskPositionTool = {
         swimlane_id: resolvedSwimlaneId,
       });
     } catch (err) {
-      // Invalidate stale caches on any move failure (column may have been renamed).
-      deps.resolvers.invalidate(projectId);
+      // Invalidate stale caches on any failure of a move that was sent (column may have been renamed).
+      if (!wasNotSent(err)) deps.resolvers.invalidate(projectId);
       throw err;
     }
 

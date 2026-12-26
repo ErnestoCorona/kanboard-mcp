@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **A write whose answer is dropped by the answer limits of the HTTP transport says that it may be stored.** Its error said `Repeat the call in a moment` or `Narrow the request`, although Kanboard had answered, so repeating a create could make a duplicate. Both texts now end with `The write may be stored: check before a retry` for a write. The texts of a read, the error code (`UPSTREAM_ERROR`) and the limits are unchanged ([Errors](./docs/reference/errors.md#codes)).
+- **Refusals no longer make their own pause longer** (stdio). Requests that were under way when the pause after 6 refusals (HTTP 400, 401, 403, 404) began, and were refused too, each started that minute again. Now the pause lasts 1 minute from its beginning, as it already was for failures ([The pace over stdio](./docs/explanation/retry-and-redaction.md#the-pace-over-stdio)).
+- **A `move_task_position` that was not sent keeps the columns and swimlanes the server remembers** (stdio). When the tool call was cancelled while its move waited, or the move was refused with `RATE_LIMITED`, the next call that needed these lists read them again: up to two more requests, just when Kanboard is to be spared. After a move that was sent and failed they are read again, as before.
+
 ## [0.6.1] — 2026-12-26
 
 ### Fixed

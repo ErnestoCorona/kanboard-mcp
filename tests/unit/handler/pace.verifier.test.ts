@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import pino from "pino";
 import { createHandler, Pace } from "../../../src/handler/index.js";
 import { inToolCall } from "../../../src/handler/tool-call.js";
-import { RateLimitedError } from "../../../src/shared/errors.js";
+import { KanboardApiError, RateLimitedError, toToolErrorResult } from "../../../src/shared/errors.js";
 import { listOverdueTasksTool } from "../../../src/tools/list-overdue-tasks.js";
 
 type Send = (answered: (res: Response) => void) => Promise<unknown>;
@@ -200,9 +200,9 @@ describe("tools over a paced client", () => {
   });
 
   it.each([
-    ["goes down", 503, 3],
-    ["asks for fewer requests", 429, 1],
-  ])("list_overdue_tasks fails when Kanboard %s half-way", async (_what, status, others) => {
+    ["goes down", 503, 3, "HTTP 503 error"],
+    ["asks for fewer requests", 429, 1, "Rate limited"],
+  ])("list_overdue_tasks fails when Kanboard %s half-way", async (_what, status, others, message) => {
     let isDown = false;
     vi.stubGlobal("fetch", (_url: string, init: { body: string }) => {
       const body = JSON.parse(init.body) as { id: number; method: string };
@@ -221,8 +221,15 @@ describe("tools over a paced client", () => {
         return handler.getTask(i + 1);
       }),
     );
-    await expect(list).rejects.toThrow();
+    const err: unknown = await list.catch((e: unknown) => e);
     await rest;
+    // What Kanboard answered, not that the retry was not sent any more.
+    expect(err).toBeInstanceOf(KanboardApiError);
+    expect(err).toMatchObject({ name: "KanboardApiError", method: "searchTasks", code: status, message });
+    expect(toToolErrorResult(err)).toEqual({
+      isError: true,
+      content: [{ type: "text", text: `UPSTREAM_ERROR [searchTasks]: ${message}` }],
+    });
   });
 
   it("list_overdue_tasks fails when it is refused from the start because Kanboard is failing", async () => {

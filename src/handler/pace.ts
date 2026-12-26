@@ -74,6 +74,8 @@ export class Pace {
   #pausedUntil = 0;
   /** Until when the last pause for failures lasts, whatever other pause there is. */
   #failingUntil = 0;
+  /** The same for the last pause for refusals. */
+  #refusedUntil = 0;
   #reason: Reason = "failing";
   #timer: NodeJS.Timeout | undefined;
   #isStopped = false;
@@ -238,7 +240,7 @@ export class Pace {
       if (!REFUSED.has(res.status)) return;
       this.#refill();
       this.#refusals++;
-      if (this.#refusals > REFUSALS - 1) this.#pause("refused", PAUSE_MS);
+      if (this.#refusals > REFUSALS - 1) this.#refused();
     }
   }
 
@@ -256,6 +258,13 @@ export class Pace {
     this.#failingUntil = performance.now() + ms;
     this.#pauses++;
     this.#pause("failing", ms);
+  }
+
+  #refused(): void {
+    // Those that were under way when the pause began do not make it longer.
+    if (performance.now() < this.#refusedUntil) return;
+    this.#refusedUntil = performance.now() + PAUSE_MS;
+    this.#pause("refused", PAUSE_MS);
   }
 
   #pause(reason: Reason, asked: number): void {

@@ -24,7 +24,7 @@
  * - HTTP error → typed error mapping (two levels: transport + JSON-RPC)
  * - Batch response alignment by id (Kanboard may return results out of order)
  * - PHP messages in front of the JSON of an answer (`display_errors`) are skipped
- * - The answer of a write that cannot be read: the error says that it may be stored
+ * - The answer of a write that cannot be read, or is dropped: the error says that it may be stored
  * - Logging (safe: only method name, param keys — NEVER the full params or auth header)
  *
  * This class is intentionally method-agnostic. It does NOT know about
@@ -104,10 +104,11 @@ export interface ApiClientOptions {
  *
  * A dropped answer is not read further (its body is cancelled), fails the call
  * with a `KanboardApiError` (tool result `UPSTREAM_ERROR`) that says which of
- * the two it was, and is never asked for again by the retry logic: the same
- * answer would come back. `giveBack` is then told how many bytes had been
- * reserved for it; so it is for an answer that cannot be used for any other
- * reason (it broke off, it timed out, its caller is gone, it is not JSON).
+ * the two it was (and, for a write, that it may be stored), and is never asked
+ * for again by the retry logic: the same answer would come back. `giveBack`
+ * is then told how many bytes had been reserved for it; so it is for an answer
+ * that cannot be used for any other reason (it broke off, it timed out, its
+ * caller is gone, it is not JSON).
  *
  * A body that stops arriving fails the call as the request would have before
  * its headers came: the time limit of the attempt as a `TimeoutError`
@@ -253,7 +254,15 @@ function isWithdrawn(err: unknown): boolean {
   return typeof err === "object" && err !== null && WITHDRAWN.has(err);
 }
 
-/** Added to the error of a write whose answer cannot be read: Kanboard has executed it, or not. */
+/**
+ * Whether `err` is the error of a request that never went out: the `pace` refused it, or its
+ * caller left while it waited for its turn. Such an error says nothing about Kanboard's data.
+ */
+export function wasNotSent(err: unknown): boolean {
+  return err instanceof RateLimitedError || isWithdrawn(err);
+}
+
+/** Added to the error of a write whose answer cannot be read, or was dropped: Kanboard has executed it, or not. */
 const MAYBE_STORED = ". The write may be stored: check before a retry";
 
 /** The error text for an answer that cannot be read: `text`, and for a write what that means. */
@@ -342,12 +351,20 @@ function formatLimit(bytes: number): string {
     : `${String(bytes)} bytes`;
 }
 
+/** The error text for an answer that was dropped: `advice` is how a read may be repeated, a write must not be. */
+function dropped(text: string, advice: string, isWrite: boolean): string {
+  return isWrite ? unreadable(text, isWrite) : `${text}. ${advice}`;
+}
+
 /** The error of an answer that is larger than `limit.maxBytes`. */
-function answerTooLarge(methodCtx: string, limit: AnswerLimit): KanboardApiError {
+function answerTooLarge(methodCtx: string, limit: AnswerLimit, isWrite: boolean): KanboardApiError {
   const err = new KanboardApiError(
     methodCtx,
-    `Kanboard's answer is larger than this server reads (limit: ${formatLimit(limit.maxBytes)} per answer). ` +
+    dropped(
+      `Kanboard's answer is larger than this server reads (limit: ${formatLimit(limit.maxBytes)} per answer)`,
       "Narrow the request: use a search, or a smaller project scope.",
+      isWrite,
+    ),
   );
   DROPPED_ANSWERS.add(err);
   TOO_LARGE_ANSWERS.add(err);
@@ -355,11 +372,14 @@ function answerTooLarge(methodCtx: string, limit: AnswerLimit): KanboardApiError
 }
 
 /** The error of an answer `limit.reserve` had no room for. */
-function noRoomForAnswer(methodCtx: string): KanboardApiError {
+function noRoomForAnswer(methodCtx: string, isWrite: boolean): KanboardApiError {
   const err = new KanboardApiError(
     methodCtx,
-    "This server is holding too much Kanboard data for other requests right now. " +
+    dropped(
+      "This server is holding too much Kanboard data for other requests right now",
       "Repeat the call in a moment; narrow it (a search, a smaller project scope) if it keeps failing.",
+      isWrite,
+    ),
   );
   DROPPED_ANSWERS.add(err);
   return err;
@@ -893,7 +913,7 @@ export class ApiClient {
     const declared = Number(res.headers.get("Content-Length"));
     if (Number.isFinite(declared) && declared > limit.maxBytes) {
       void res.body?.cancel().catch(() => undefined);
-      throw answerTooLarge(methodCtx, limit);
+      throw answerTooLarge(methodCtx, limit, isWrite);
     }
 
     const body = res.body as ReadableStream<Uint8Array> | null;
@@ -905,8 +925,8 @@ export class ApiClient {
         for (;;) {
           const { done, value } = await this.#nextChunk(reader, methodCtx, timeout);
           if (done) break;
-          if (reserved + value.byteLength > limit.maxBytes) throw answerTooLarge(methodCtx, limit);
-          if (!limit.reserve(value.byteLength)) throw noRoomForAnswer(methodCtx);
+          if (reserved + value.byteLength > limit.maxBytes) throw answerTooLarge(methodCtx, limit, isWrite);
+          if (!limit.reserve(value.byteLength)) throw noRoomForAnswer(methodCtx, isWrite);
           reserved += value.byteLength;
           answer.append(value);
         }

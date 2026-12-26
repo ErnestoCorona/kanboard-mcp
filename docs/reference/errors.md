@@ -64,12 +64,19 @@ For `create_tasks_batch` the text has the ids of the created tasks and, when oth
 
 **A project by identifier or name.** Kanboard gives the same answer (`false`) when no project has that identifier or name and when one exists but the caller has no access to it. The server cannot tell the two apart and reports both as `NOT_FOUND [getProjectByIdentifier]: Project not found or not accessible.` (or `[getProjectByName]`). This applies to `get_project` with `project_identifier` or `project_name`, and to every tool that takes `project_identifier`.
 
-**An answer of Kanboard that is too large (HTTP transport only).** Over HTTP the server bounds what Kanboard may answer; both failures are `UPSTREAM_ERROR`, and neither is retried by the server. The limits and how to set them: [HTTP transport, Limits](./http-transport.md#limits).
+**An answer of Kanboard that is too large (HTTP transport only).** Over HTTP the server bounds what Kanboard may answer; both failures are `UPSTREAM_ERROR`, and neither is retried by the server. The limits and how to set them: [HTTP transport, Limits](./http-transport.md#limits). For a read:
 
 | Text | When | Retry? |
 |------|------|--------|
 | `UPSTREAM_ERROR [<method>]: Kanboard's answer is larger than this server reads (limit: 6 MiB per answer). Narrow the request: use a search, or a smaller project scope.` | One answer of Kanboard is larger than a quarter of `KANBOARD_MCP_HTTP_UPSTREAM_BUDGET_MB` (6 MiB with the default of 24). The limit in the text is the one of the server that answered; it is given in bytes when it is not a whole number of MiB. In delegated mode an answer about one task, or about a project looked up by identifier or name, answers `NOT_FOUND` instead ([below](#delegated-mode)). | No: the same answer would come back. Narrow the call (`search_tasks` with a query, a smaller project). |
 | `UPSTREAM_ERROR [<method>]: This server is holding too much Kanboard data for other requests right now. Repeat the call in a moment; narrow it (a search, a smaller project scope) if it keeps failing.` | The requests in flight together hold as many bytes of Kanboard answers as the budget allows, and this answer did not fit. | Yes, a moment later: room is made when another response is closed. |
+
+For a write the causes are the same, but Kanboard has answered it and may have stored it, so the texts do not say to repeat it. Look for the change first:
+
+```text
+UPSTREAM_ERROR [<method>]: Kanboard's answer is larger than this server reads (limit: 6 MiB per answer). The write may be stored: check before a retry
+UPSTREAM_ERROR [<method>]: This server is holding too much Kanboard data for other requests right now. The write may be stored: check before a retry
+```
 
 `[<method>]` is the Kanboard method whose answer it was (for a batch, its first method). When it is `getMe`, the result still starts with `UPSTREAM_ERROR`, as for every other `getMe` failure (below). The stdio transport has no such limit.
 
@@ -81,7 +88,7 @@ For `create_tasks_batch` the text has the ids of the created tasks and, when oth
 UPSTREAM_ERROR [<method>]: Server returned non-JSON response. The write may be stored: check before a retry
 ```
 
-Look for the task, comment or change first; repeating a create that was stored makes a duplicate. The sentence also follows `Mismatched request id`, `Response shape mismatch: …`, and `No response for call id <n>` and `Malformed batch response item` for a write inside a batch. It is not added to other failures of a write after which Kanboard may have stored it as well: a `TIMEOUT`, a network error, HTTP 5xx, and over HTTP an answer above the limits of the server ([why writes are not retried](../explanation/retry-and-redaction.md#the-problem-with-retrying-writes)).
+Look for the task, comment or change first; repeating a create that was stored makes a duplicate. The sentence also follows `Mismatched request id`, `Response shape mismatch: …`, and `No response for call id <n>` and `Malformed batch response item` for a write inside a batch, and over HTTP the two texts for an answer above the limits of the server (above). It is not added to other failures of a write after which Kanboard may have stored it as well: a `TIMEOUT`, a network error and HTTP 5xx ([why writes are not retried](../explanation/retry-and-redaction.md#the-problem-with-retrying-writes)).
 
 **A PHP message in front of the answer** is no error. When PHP shows its messages (`display_errors`), Kanboard's answer can start with one, for example `<b>Warning</b>: unlink(…)` from a plugin. The server skips what comes before the JSON-RPC answer and uses the answer, which must be complete and have the id of the request. The log has a `warn` line without the text of the message. Switch `display_errors` off in the PHP of Kanboard.
 

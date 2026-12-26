@@ -273,6 +273,56 @@ describe("when Kanboard refuses", () => {
     },
   );
 
+  it("those that were under way when the pause for refusals began make it no longer", async () => {
+    for (let i = 0; i < 5; i++) await ask(reply(403));
+    const all = [10, 10_000, 20_000].map((ms) => ask(reply(403, {}, ms)));
+    await pass(20_000);
+    await Promise.all(all);
+
+    // Begun by the sixth one, after 10 ms.
+    expect(warn.mock.calls).toEqual([
+      [{ reason: "refused", pause_ms: 60_000 }, "requests to Kanboard are paused"],
+    ]);
+    await pass(10);
+    expect(await ask()).toEqual(refusal("refused", 40));
+    await pass(20_000);
+    const next = ask();
+    await pass(19_999);
+    expect(sent).toHaveLength(8);
+    await pass(1);
+    expect(await next).toBe(200);
+  });
+
+  it("refusals after the pause count again", async () => {
+    for (let i = 0; i < 6; i++) await ask(reply(403));
+    await pass(60_000);
+    // Three of the six are forgotten by now.
+    for (let i = 0; i < 2; i++) await ask(reply(403));
+    expect(await ask()).toBe(200);
+    await ask(reply(403));
+    expect(await ask()).toEqual(refusal("refused", 60));
+    expect(warn).toHaveBeenCalledTimes(2);
+  });
+
+  it("the pause for refusals begins during a shorter one for a 429, and lasts its full minute", async () => {
+    for (let i = 0; i < 5; i++) await ask(reply(403));
+    const all = [ask(reply(429, { "Retry-After": "2" }, 10)), ask(reply(403, {}, 20))];
+    await pass(20);
+    await Promise.all(all);
+
+    expect(warn.mock.calls.map(([about]) => about as unknown)).toEqual([
+      { reason: "rate_limited", pause_ms: 2_000 },
+      { reason: "refused", pause_ms: 60_000 },
+    ]);
+    expect(await ask()).toEqual(refusal("refused", 60));
+    await pass(40_000);
+    const next = ask();
+    await pass(19_999);
+    expect(sent).toHaveLength(7);
+    await pass(1);
+    expect(await next).toBe(200);
+  });
+
   it("the same now and then, or with other statuses, is no reason", async () => {
     for (let i = 0; i < 20; i++) {
       await ask(reply(404));
