@@ -404,8 +404,10 @@ For vulnerability disclosure, see [SECURITY.md](./SECURITY.md).
 ## Roadmap
 
 - **v0.3.x** — full CRUD across all entities; destructive tools behind the `confirm` flag; production-ready stdio transport; official multi-arch Docker image on GHCR.
-- **v0.4** *(current)* — HTTP transport for team deployments (stateless Streamable HTTP, per-request credentials, bounded memory); read-only mode; delegated mode for assistants; read tools for assistants (`search_tasks`, `list_comments`, names, tags and paging in every result); MCP annotations and stable error codes on every tool.
-- **v0.5** — webhooks support; IMAP inbox watcher (email-to-task ingestion); webhook-driven notifications back to Kanboard.
+- **v0.4** — HTTP transport for team deployments (stateless Streamable HTTP, per-request credentials, bounded memory); read-only mode; delegated mode for assistants; read tools for assistants (`search_tasks`, `list_comments`, names, tags and paging in every result); MCP annotations and stable error codes on every tool.
+- **v0.5** — `list_tags`; the dates of tasks and projects are stored.
+- **v0.6** *(current)* — a pace for the requests over stdio that spares Kanboard; answers with a PHP message in front of them are read.
+- **Ideas, without a version** — webhooks support; IMAP inbox watcher (email-to-task ingestion); webhook-driven notifications back to Kanboard.
 
 ## Development
 
